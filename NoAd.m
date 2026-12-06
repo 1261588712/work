@@ -3,65 +3,62 @@
 // 目标：
 //   1. 开屏广告      SplashViewController
 //   2. 每日首次播放  PlayerViewController.showRewardVideoAd
-//   3. 兜底           WindMill / CSJ / GDT / KS 聚合层 show 方法
+//   3. 兜底           WindMill 聚合层
 //
-// 编译（GitHub Actions macos runner 或任意装了 Xcode 的机器）：
+// 编译（macOS + Xcode，见 .github/workflows/build.yml）：
 //   xcrun --sdk iphoneos clang -arch arm64 -dynamiclib -O2 \
 //     -isysroot $(xcrun --sdk iphoneos --show-sdk-path) \
 //     -miphoneos-version-min=12.0 -fobjc-arc \
 //     -framework Foundation -framework UIKit \
 //     -o NoAd.dylib NoAd.m
 //
-// 注入后由 TrollStore / TrollFools 安装，不校验签名。
+// 注入后由 TrollStore 安装，不校验签名。
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <mach-o/dyld.h>
-#import <dlfcn.h>
 
 // ---------------------------------------------------------------- 日志
-// 打开后可在 Console.app 过滤 "NoAd" 看每一条命中，便于一次迭代收敛。
+// Console.app 过滤 "NoAd" 可看到每条命中，便于一次迭代收敛。
 static BOOL kVerbose = YES;
 #define LOG(fmt, ...) do { if (kVerbose) NSLog(@"[NoAd] " fmt, ##__VA_ARGS__); } while (0)
 
-// ---------------------------------------------------------------- 基址
-// 主二进制 vmaddr 基址固定 0x100000000（非 PIE 偏移），
-// 全局字段偏移缓存位于 0x103ddc000 段，实际 ivar 偏移存在那里。
-static uintptr_t image_base(void) {
-    static uintptr_t b = 0;
-    if (!b) b = (uintptr_t)_dyld_get_image_header(0);
-    return b;
+// ---------------------------------------------------------------- 字段偏移
+// 来自 2.5.1 主二进制反汇编（rewardedAdDidReward: @0x1005ff280）：
+//   strb w9, [x20, #0xd30]   -> Bool  已解锁标记
+//   ldr  x?, [x20, #0xd48]   -> Int   累计观看时长(ms)
+// 判定：累计 / 1000 >= 阈值 时置位 unlocked。
+#define OFF_UNLOCKED  0xd30u
+#define OFF_WATCH_MS  0xd48u
+#define FAKE_WATCH_MS 10000000ULL   // 10000 秒，越过任何阈值
+
+// ARC 下不能直接把 id 转 char*，统一走 __bridge void* -> uintptr_t 再算地址。
+static uint8_t *base_of(id obj) {
+    return (uint8_t *)(uintptr_t)(__bridge void *)obj;
 }
 
-static uintptr_t *global_slot(uint32_t addr) {
-    // addr 是主二进制内的绝对 vmaddr（如 0x103ddc000 + 0xd48）
-    return (uintptr_t *)(image_base() + (addr - 0x100000000ULL));
+static BOOL write_byte(id obj, size_t off, uint8_t val) {
+    size_t sz = class_getInstanceSize(object_getClass(obj));
+    if (off + 1 > sz) { LOG(@"越界 byte off=0x%zx size=0x%zx", off, sz); return NO; }
+    base_of(obj)[off] = val;
+    return YES;
 }
 
-static size_t field_offset(uint32_t addr) {
-    uintptr_t *p = global_slot(addr);
-    intptr_t v = (intptr_t)*p;
-    if (v == -1 || v == 0) return 0;   // 尚未解析
-    return (size_t)v;
+static BOOL write_u64(id obj, size_t off, uint64_t val) {
+    size_t sz = class_getInstanceSize(object_getClass(obj));
+    if (off + 8 > sz) { LOG(@"越界 u64 off=0x%zx size=0x%zx", off, sz); return NO; }
+    *(uint64_t *)(base_of(obj) + off) = val;
+    return YES;
 }
 
-// ---------------------------------------------------------------- 通用 swizzle
+// ---------------------------------------------------------------- swizzle
 static void swizzle(Class cls, SEL sel, IMP newImp, IMP *outOrig) {
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) { LOG(@"miss -[%@ %@]", cls, NSStringFromSelector(sel)); return; }
     if (outOrig) *outOrig = method_getImplementation(m);
     method_setImplementation(m, newImp);
-    LOG(@"hook  -[%@ %@] @%p", cls, NSStringFromSelector(sel), (void *)newImp);
-}
-
-static void swizzle_class(Class cls, SEL sel, IMP newImp, IMP *outOrig) {
-    Method m = class_getClassMethod(cls, sel);
-    if (!m) { LOG(@"miss +[%@ %@]", cls, NSStringFromSelector(sel)); return; }
-    if (outOrig) *outOrig = method_getImplementation(m);
-    method_setImplementation(m, newImp);
-    LOG(@"hook  +[%@ %@] @%p", cls, NSStringFromSelector(sel), (void *)newImp);
+    LOG(@"hook  -[%@ %@]", cls, NSStringFromSelector(sel));
 }
 
 static void call_void(id obj, NSString *selName) {
@@ -82,18 +79,15 @@ static void call_void_obj2(id obj, NSString *selName, id a1, id a2) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(obj, s, a1, a2);
 }
 
-// Swift 类在 ObjC 运行时里的注册名是 mangled 形式，两种都试一遍
+// Swift 类在 ObjC 运行时的注册名是 mangled 形式，两种都试
 static Class find_class(NSString *mangled, NSString *dotted) {
     Class c = NSClassFromString(mangled);
     if (!c) c = NSClassFromString(dotted);
-    if (!c) LOG(@"class miss: %@ / %@", mangled, dotted);
+    if (!c) LOG(@"class miss: %@", mangled);
     return c;
 }
 
 // ================================================================ 1. 开屏
-// SplashViewController 的 @objc 回调：
-//   splashAdDidLoad: / splashAdDidShow / splashAdDidClose / splashAdDidSkip
-// 广告一加载完就立刻走关闭路径，开屏不渲染。
 static void (*orig_splashDidLoad)(id, SEL, id);
 
 static void hook_splashDidLoad(id self, SEL _cmd, id ad) {
@@ -109,30 +103,12 @@ static void hook_splashDidShow(id self, SEL _cmd) {
 }
 
 // ================================================================ 2. 每日首次播放
-// showRewardVideoAd 是 @objc 薄壳，内部调 Swift 实现。
-// 直接不调原实现：先把累计观看时长顶到阈值以上，再触发 reward + close 回调。
-//
-// 关键字段（来自反汇编 rewardedAdDidReward: @0x1005ff280）：
-//   0xd30 段 + 0xd30 -> Bool 已解锁标记（strb w9,#1）
-//   0xd48 段 + 0xd48 -> Int  累计观看时长（ms）
-// 阈值判断：累计 / 1000 >= config[0x118] 时置位。
-#define OFF_FLAG_ADDR 0x103ddc000u
-#define OFF_ACC_ADDR  0x103ddc000u
-#define OFF_FLAG      0xd30u
-#define OFF_ACC       0xd48u
-#define FAKE_WATCH_MS 10000000ULL   // 10000 秒，足够越过任何阈值
-
 static void (*orig_reward)(id, SEL, id);
 
 static void hook_reward(id self, SEL _cmd, id info) {
-    if (orig_reward) orig_reward(self, _cmd, info);   // 先走原逻辑，顺带解析字段偏移
-    size_t off = field_offset(OFF_FLAG_ADDR + OFF_FLAG);
-    if (off) {
-        *(char *)((char *)self + off) = 1;
-        LOG(@"reward -> 强制置位 unlocked @+0x%zx", off);
-    } else {
-        LOG(@"reward -> 字段偏移未解析");
-    }
+    if (orig_reward) orig_reward(self, _cmd, info);
+    if (write_byte(self, OFF_UNLOCKED, 1))
+        LOG(@"reward -> unlocked 置位 @+0x%x", OFF_UNLOCKED);
 }
 
 static void (*orig_showReward)(id, SEL);
@@ -140,27 +116,22 @@ static void (*orig_showReward)(id, SEL);
 static void hook_showReward(id self, SEL _cmd) {
     LOG(@"showRewardVideoAd -> 拦截，不渲染广告");
 
-    // 第一遍：触发字段偏移解析
+    // 先把累计时长顶过阈值，再触发一次 reward 让原逻辑自己置位
     SEL rew = NSSelectorFromString(@"rewardedAdDidReward:");
+    if (write_u64(self, OFF_WATCH_MS, FAKE_WATCH_MS))
+        LOG(@"累计时长 @+0x%x = %llu", OFF_WATCH_MS, FAKE_WATCH_MS);
+
     if ([self respondsToSelector:rew])
         ((void (*)(id, SEL, id))objc_msgSend)(self, rew, nil);
 
-    // 把累计时长顶过阈值
-    size_t acc = field_offset(OFF_ACC_ADDR + OFF_ACC);
-    if (acc) {
-        *(unsigned long long *)((char *)self + acc) = FAKE_WATCH_MS;
-        LOG(@"累计时长写入 @+0x%zx = %llu", acc, FAKE_WATCH_MS);
-        if ([self respondsToSelector:rew])
-            ((void (*)(id, SEL, id))objc_msgSend)(self, rew, nil);
-    }
+    // 再兜一次，防止原逻辑未走到置位分支
+    write_byte(self, OFF_UNLOCKED, 1);
 
-    // 关闭回调，让播放流程继续
     call_void(self, @"rewardedAdDidClose");
     LOG(@"showRewardVideoAd -> 已伪造奖励并关闭");
 }
 
 // ================================================================ 3. 兜底：聚合层
-// 万一上面的 app 层回调改名/改流程，这一层保证广告不渲染。
 static void (*orig_wm_splash_loadShow)(id, SEL);
 
 static void hook_wm_splash_loadShow(id self, SEL _cmd) {
@@ -208,6 +179,7 @@ static void NoAd_init(void) {
                 (IMP)hook_showReward, (IMP *)&orig_showReward);
         swizzle(player, NSSelectorFromString(@"rewardedAdDidReward:"),
                 (IMP)hook_reward, (IMP *)&orig_reward);
+        LOG(@"PlayerViewController instanceSize = 0x%zx", class_getInstanceSize(player));
     }
 
     Class wmSplash = find_class(@"_TtC11WindMillSDK16WindMillSplashAd",
