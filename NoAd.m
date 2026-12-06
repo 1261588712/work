@@ -1,12 +1,30 @@
-// NoAd.m — iBox (com.super.tvbox) 去广告注入  v2
+// NoAd.m — iBox (com.super.tvbox) 去广告注入  v3
 //
-// v1 崩溃原因（已修）：
-//   1. 字段偏移写错。0xd30 / 0xd48 是「全局槽」的地址，不是 self 的偏移。
-//      反汇编里是 ldr x8,[slot]; ldr x9,[self,x8]，真实偏移存在槽里。
-//      槽初始值：unlocked=0x70  acc=0x80  last_ts=0x78  guard=0x48
-//      直接写 self+0xd30 越过对象边界，踩坏相邻堆块 -> 点播放即崩。
-//   2. rewardedAdDidClose 在 unlocked==0 时会回调 showRewardVideoAd，
-//      而 v1 的 showReward hook 又去调 close，形成无限递归。
+// v1/v2 崩溃复盘：
+//   v1 直接写 self+0xd30（3376 字节），越过对象边界，踩坏相邻堆。
+//   v2 修正了偏移（从全局槽读到 0x70/0x80/0x78/0x48），但仍崩。
+//
+// v3 的结论：偏移本身没错，错的是「跳过广告展示」这一步。
+//   -[PlayerViewController rewardedAdDidClose] 在 unlocked==1 分支里：
+//       0x1005ff044  acc = 0
+//       0x1005ff048  unlocked = 0
+//       0x1005ff05c  bl 0x100c08a64        ← 全局状态访问
+//       0x1005ff068  x0 = self[guard@0x48]
+//       0x1005ff06c  cbz x0 -> brk #1      ← guard 为 nil 直接断点
+//       0x1005ff078  bl 0x100341060        ← 继续播放，参数是 guard
+//   0x100341060 依赖广告展示期间建立的一批状态。v2 从没让广告真的走过一遍，
+//   直接跳进这里，状态缺失 -> 点播放即崩。
+//
+// v3 策略：不碰 App 的任何状态字段，不 hook App 自己的方法。
+//   让 -[PlayerViewController showRewardVideoAd] 原样跑完（它自己会清零状态、
+//   创建 WindMillRewardVideoAd、设置 delegate、调 show），
+//   只在 WindMill 的 show 上拦一刀，异步回调 delegate 的
+//   rewardedAdDidReward: -> rewardedAdDidClose，让 App 用自己的状态机收尾。
+//
+//   开屏同理：v2 回调的是 splashAdDidClose:（带冒号），而 App 实现的是
+//   splashAdDidClose（无冒号，0x1002fb048）。respondsToSelector 返回 NO，
+//   回调静默失败 -> 广告不展示也不关闭 -> 卡到超时才进主界面。
+//   v3 用无冒号版本，并且异步调用，避免在 App 的调用栈里重入。
 //
 // 编译见 .github/workflows/build.yml
 
@@ -20,19 +38,18 @@ static BOOL kVerbose = YES;
 #define LOG(fmt, ...) do { if (kVerbose) NSLog(@"[NoAd] " fmt, ##__VA_ARGS__); } while (0)
 
 // ---------------------------------------------------------------- 全局槽
-// Swift stored property 偏移表，位于主二进制 0x103ddc000 起。
-// 相对 __TEXT 基址（0x100000000）的偏移是 0x3ddc000。
+// Swift stored property 偏移表，位于主二进制 0x103ddc000。
+// 静态初值：unlocked=0x70  last_ts=0x78  acc=0x80  guard=0x48
 #define SLOT_BASE_DELTA  0x3ddc000ULL
-#define SLOT_UNLOCKED    0xd30u   // -> Bool  已解锁
-#define SLOT_LAST_TS     0xd40u   // -> Int64 上次时间戳
-#define SLOT_ACC         0xd48u   // -> Int64 累计观看(ms)
-#define SLOT_GUARD       0xd08u   // -> 播放上下文对象，close 里 cbz 后 brk
+#define SLOT_GUARD       0xd08u
+#define SLOT_UNLOCKED    0xd30u
+#define SLOT_LAST_TS     0xd40u
+#define SLOT_ACC         0xd48u
 
-// 静态初始值，槽读不到时兜底
+#define FB_GUARD     0x48u
 #define FB_UNLOCKED  0x70u
 #define FB_LAST_TS   0x78u
 #define FB_ACC       0x80u
-#define FB_GUARD     0x48u
 
 static uintptr_t image_base(void) {
     static uintptr_t b = 0;
@@ -40,12 +57,11 @@ static uintptr_t image_base(void) {
     return b;
 }
 
-// 从槽里读字段偏移；值不合理就退回静态值
 static size_t slot_off(size_t slot, size_t fallback) {
     uintptr_t *p = (uintptr_t *)(image_base() + SLOT_BASE_DELTA + slot);
     uintptr_t v = *p;
     if (v == 0 || (intptr_t)v < 0 || v > 0x4000) {
-        LOG(@"槽 +0x%zx 值异常 (0x%lx)，用兜底 0x%zx", slot, (unsigned long)v, fallback);
+        LOG(@"槽 +0x%zx 异常 (0x%lx)，用兜底 0x%zx", slot, (unsigned long)v, fallback);
         return fallback;
     }
     return (size_t)v;
@@ -59,32 +75,6 @@ static size_t inst_size(id obj) {
     return class_getInstanceSize(object_getClass(obj));
 }
 
-static BOOL write_byte(id obj, size_t off, uint8_t val) {
-    size_t sz = inst_size(obj);
-    if (off == 0 || off + 1 > sz) {
-        LOG(@"拒绝写入 byte off=0x%zx size=0x%zx", off, sz);
-        return NO;
-    }
-    base_of(obj)[off] = val;
-    return YES;
-}
-
-static BOOL write_u64(id obj, size_t off, uint64_t val) {
-    size_t sz = inst_size(obj);
-    if (off == 0 || off + 8 > sz) {
-        LOG(@"拒绝写入 u64 off=0x%zx size=0x%zx", off, sz);
-        return NO;
-    }
-    *(uint64_t *)(base_of(obj) + off) = val;
-    return YES;
-}
-
-static void *read_ptr(id obj, size_t off) {
-    size_t sz = inst_size(obj);
-    if (off == 0 || off + 8 > sz) return NULL;
-    return *(void **)(base_of(obj) + off);
-}
-
 // ---------------------------------------------------------------- swizzle
 static void swizzle(Class cls, SEL sel, IMP newImp, IMP *outOrig) {
     Method m = class_getInstanceMethod(cls, sel);
@@ -94,155 +84,179 @@ static void swizzle(Class cls, SEL sel, IMP newImp, IMP *outOrig) {
     LOG(@"hook  -[%@ %@]", cls, NSStringFromSelector(sel));
 }
 
-static void call_void(id obj, NSString *selName) {
+// 异步调用无参方法，避免在 App 调用栈里重入
+static void async_call0(id obj, NSString *selName) {
+    if (!obj) { LOG(@"%@ 目标为 nil", selName); return; }
     SEL s = NSSelectorFromString(selName);
-    if (obj && [obj respondsToSelector:s])
+    if (![obj respondsToSelector:s]) {
+        LOG(@"%@ 不响应 %@", NSStringFromClass([obj class]), selName);
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
         ((void (*)(id, SEL))objc_msgSend)(obj, s);
+        LOG(@"已回调 %@", selName);
+    });
 }
 
-static void call_void_obj(id obj, NSString *selName, id arg) {
+static void async_call1(id obj, NSString *selName, id arg) {
+    if (!obj) { LOG(@"%@ 目标为 nil", selName); return; }
     SEL s = NSSelectorFromString(selName);
-    if (obj && [obj respondsToSelector:s])
+    if (![obj respondsToSelector:s]) {
+        LOG(@"%@ 不响应 %@", NSStringFromClass([obj class]), selName);
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
         ((void (*)(id, SEL, id))objc_msgSend)(obj, s, arg);
-}
-
-static Class find_class(NSString *mangled, NSString *dotted) {
-    Class c = NSClassFromString(mangled);
-    if (!c) c = NSClassFromString(dotted);
-    if (!c) LOG(@"class miss: %@", mangled);
-    return c;
+        LOG(@"已回调 %@", selName);
+    });
 }
 
 // ================================================================ 1. 开屏
-// splashAdDidClose / splashAdDidSkip 都跳到 0x1002fa61c：
-// 清理广告视图 -> 进入主界面，不会回调 load，无递归风险。
+// splashAdDidLoad: 的原实现会把广告视图加进窗口并展示。
+// 这里不调原实现，直接异步走关闭路径。
+// splashAdDidClose (0x1002fb048) 与 splashAdDidSkip (0x1002fb04c)
+// 都跳到 0x1002fa61c：摘除广告视图 -> 进入主界面，不回调 load，无递归。
 static void (*orig_splashDidLoad)(id, SEL, id);
 
 static void hook_splashDidLoad(id self, SEL _cmd, id ad) {
-    LOG(@"splashAdDidLoad -> 直接走关闭路径");
-    call_void(self, @"splashAdDidClose");
+    LOG(@"splashAdDidLoad: -> 不展示，异步关闭");
+    async_call0(self, @"splashAdDidClose");
 }
 
-static void (*orig_splashDidShow)(id, SEL);
+// 兜底：WindMill 直接调 loadAdAndShow 时同样拦掉。
+// 注意 delegate 的方法名是 splashAdDidClose（无冒号）。
+static void (*orig_wm_splash_show)(id, SEL);
 
-static void hook_splashDidShow(id self, SEL _cmd) {
-    LOG(@"splashAdDidShow -> 直接走关闭路径");
-    call_void(self, @"splashAdDidClose");
-}
-
-// ================================================================ 2. 每日首次播放
-static void (*orig_reward)(id, SEL, id);
-
-static void hook_reward(id self, SEL _cmd, id info) {
-    if (orig_reward) orig_reward(self, _cmd, info);
-    size_t off = slot_off(SLOT_UNLOCKED, FB_UNLOCKED);
-    if (write_byte(self, off, 1))
-        LOG(@"reward -> unlocked=1 @+0x%zx", off);
-}
-
-// 递归保护：close 内部可能回调 showRewardVideoAd
-static __thread int g_showDepth = 0;
-
-static void (*orig_showReward)(id, SEL);
-
-static void hook_showReward(id self, SEL _cmd) {
-    if (g_showDepth > 0) {
-        LOG(@"showRewardVideoAd 递归进入，跳过");
-        return;
-    }
-    g_showDepth++;
-
-    size_t offFlag = slot_off(SLOT_UNLOCKED, FB_UNLOCKED);
-    size_t offAcc  = slot_off(SLOT_ACC, FB_ACC);
-    size_t offGuard = slot_off(SLOT_GUARD, FB_GUARD);
-
-    LOG(@"showRewardVideoAd -> 拦截  flag@0x%zx acc@0x%zx guard@0x%zx size=0x%zx",
-        offFlag, offAcc, offGuard, inst_size(self));
-
-    // 先把状态摆成「刚看完广告」：unlocked=1，acc 归零
-    write_byte(self, offFlag, 1);
-    write_u64(self, offAcc, 0);
-
-    // rewardedAdDidClose 在 unlocked==1 分支里会 cbz guard; brk #1
-    void *guard = read_ptr(self, offGuard);
-    LOG(@"guard 字段 = %p", guard);
-
-    if (guard) {
-        call_void(self, @"rewardedAdDidClose");
-        LOG(@"已触发 rewardedAdDidClose（清零 + 起播）");
-    } else {
-        LOG(@"guard 为 nil，跳过 close 以避免 brk；仅保留 unlocked=1");
-    }
-
-    g_showDepth--;
-}
-
-// ================================================================ 3. 兜底：聚合层
-static __thread int g_wmDepth = 0;
-
-static void (*orig_wm_splash_loadShow)(id, SEL);
-
-static void hook_wm_splash_loadShow(id self, SEL _cmd) {
-    if (g_wmDepth > 0) return;
-    g_wmDepth++;
+static void hook_wm_splash_show(id self, SEL _cmd) {
     LOG(@"WindMillSplashAd.loadAdAndShow -> 拦截");
     id d = ((id (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"delegate"));
-    if (d) call_void_obj(d, @"splashAdDidClose:", self);
-    g_wmDepth--;
+    async_call0(d, @"splashAdDidClose");
 }
 
+// ================================================================ 2. 激励视频
+// 不 hook showRewardVideoAd：让 App 自己清零状态、建广告对象、设 delegate。
+// 只拦 WindMill 的展示，然后异步把「看完了」的结果回灌给 delegate。
 static void (*orig_wm_reward_show)(id, SEL, id, id);
 
+static __thread int g_rewardDepth = 0;
+
 static void hook_wm_reward_show(id self, SEL _cmd, id vc, id opt) {
-    if (g_wmDepth > 0) return;
-    g_wmDepth++;
-    LOG(@"WindMillRewardVideoAd.showAdFromRootViewController -> 拦截");
+    LOG(@"WindMillRewardVideoAd.show -> 拦截");
+
     id d = ((id (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"delegate"));
-    if (d) call_void_obj(d, @"rewardedVideoAdDidClose:", self);
-    g_wmDepth--;
+    if (!d) { LOG(@"delegate 为 nil，无法回调"); return; }
+    LOG(@"delegate = %@", NSStringFromClass([d class]));
+
+    if (g_rewardDepth > 0) { LOG(@"递归进入，跳过"); return; }
+    g_rewardDepth++;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        size_t sz = inst_size(d);
+        uint8_t *base = base_of(d);
+
+        // 1) last_ts 清零。rewardedAdDidReward: 里 delta = now - last_ts，
+        //    last_ts=0 时 delta 等于当前时间戳，远超阈值，
+        //    acc 直接达标，App 自己的代码会置 unlocked=1。
+        size_t offLast = slot_off(SLOT_LAST_TS, FB_LAST_TS);
+        if (offLast + 8 <= sz) {
+            *(uint64_t *)(base + offLast) = 0;
+            LOG(@"last_ts 清零 @+0x%zx", offLast);
+        } else {
+            LOG(@"last_ts 越界 off=0x%zx size=0x%zx", offLast, sz);
+        }
+
+        // 2) 触发 reward，走 App 自己的累计 + 阈值判断 + 置位
+        SEL sReward = NSSelectorFromString(@"rewardedAdDidReward:");
+        if ([d respondsToSelector:sReward]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(d, sReward, nil);
+            LOG(@"已触发 rewardedAdDidReward:");
+        } else {
+            LOG(@"delegate 不响应 rewardedAdDidReward:");
+        }
+
+        // 3) 兜底：若 App 因阈值/溢出没置位，这里补一刀
+        size_t offFlag = slot_off(SLOT_UNLOCKED, FB_UNLOCKED);
+        if (offFlag + 1 <= sz) {
+            if (base[offFlag] == 0) {
+                base[offFlag] = 1;
+                LOG(@"unlocked 未置位，手动补 @+0x%zx", offFlag);
+            } else {
+                LOG(@"unlocked 已由 App 置位 @+0x%zx", offFlag);
+            }
+        } else {
+            LOG(@"unlocked 越界 off=0x%zx size=0x%zx", offFlag, sz);
+        }
+
+        // 4) close 前确认 guard 非 nil，否则 App 内部会 brk #1
+        size_t offGuard = slot_off(SLOT_GUARD, FB_GUARD);
+        void *guard = NULL;
+        if (offGuard + 8 <= sz) guard = *(void **)(base + offGuard);
+        LOG(@"guard = %p (off=0x%zx size=0x%zx)", guard, offGuard, sz);
+
+        if (!guard) {
+            LOG(@"guard 为 nil，跳过 close 以避免 brk");
+            g_rewardDepth--;
+            return;
+        }
+
+        // 5) 走 App 自己的关闭路径：清零状态 -> 继续播放
+        SEL sClose = NSSelectorFromString(@"rewardedAdDidClose");
+        if ([d respondsToSelector:sClose]) {
+            ((void (*)(id, SEL))objc_msgSend)(d, sClose);
+            LOG(@"已触发 rewardedAdDidClose");
+        } else {
+            LOG(@"delegate 不响应 rewardedAdDidClose");
+        }
+
+        g_rewardDepth--;
+    });
 }
 
 // ================================================================ 装配
 __attribute__((constructor))
 static void NoAd_init(void) {
-    LOG(@"===== NoAd v2 loaded  base=0x%lx =====", (unsigned long)image_base());
+    LOG(@"===== NoAd v3 loaded  base=0x%lx =====", (unsigned long)image_base());
+    LOG(@"槽值: guard=0x%zx unlocked=0x%zx last=0x%zx acc=0x%zx",
+        slot_off(SLOT_GUARD, FB_GUARD),
+        slot_off(SLOT_UNLOCKED, FB_UNLOCKED),
+        slot_off(SLOT_LAST_TS, FB_LAST_TS),
+        slot_off(SLOT_ACC, FB_ACC));
 
-    size_t f = slot_off(SLOT_UNLOCKED, FB_UNLOCKED);
-    size_t a = slot_off(SLOT_ACC, FB_ACC);
-    size_t l = slot_off(SLOT_LAST_TS, FB_LAST_TS);
-    size_t g = slot_off(SLOT_GUARD, FB_GUARD);
-    LOG(@"解析偏移: unlocked=0x%zx acc=0x%zx last=0x%zx guard=0x%zx", f, a, l, g);
-
-    Class splash = find_class(@"_TtC6Player20SplashViewController",
-                              @"Player.SplashViewController");
+    Class splash = NSClassFromString(@"_TtC6Player20SplashViewController");
+    if (!splash) splash = NSClassFromString(@"Player.SplashViewController");
     if (splash) {
+        LOG(@"SplashViewController instanceSize = 0x%zx", class_getInstanceSize(splash));
         swizzle(splash, NSSelectorFromString(@"splashAdDidLoad:"),
                 (IMP)hook_splashDidLoad, (IMP *)&orig_splashDidLoad);
-        swizzle(splash, NSSelectorFromString(@"splashAdDidShow"),
-                (IMP)hook_splashDidShow, (IMP *)&orig_splashDidShow);
+    } else {
+        LOG(@"class miss: SplashViewController");
     }
 
-    Class player = find_class(@"_TtC6Player20PlayerViewController",
-                              @"Player.PlayerViewController");
+    Class player = NSClassFromString(@"_TtC6Player20PlayerViewController");
+    if (!player) player = NSClassFromString(@"Player.PlayerViewController");
     if (player) {
         LOG(@"PlayerViewController instanceSize = 0x%zx", class_getInstanceSize(player));
-        swizzle(player, NSSelectorFromString(@"showRewardVideoAd"),
-                (IMP)hook_showReward, (IMP *)&orig_showReward);
-        swizzle(player, NSSelectorFromString(@"rewardedAdDidReward:"),
-                (IMP)hook_reward, (IMP *)&orig_reward);
+    } else {
+        LOG(@"class miss: PlayerViewController");
     }
 
-    Class wmSplash = find_class(@"_TtC11WindMillSDK16WindMillSplashAd",
-                                @"WindMillSDK.WindMillSplashAd");
-    if (wmSplash)
+    Class wmSplash = NSClassFromString(@"_TtC11WindMillSDK16WindMillSplashAd");
+    if (!wmSplash) wmSplash = NSClassFromString(@"WindMillSDK.WindMillSplashAd");
+    if (wmSplash) {
         swizzle(wmSplash, NSSelectorFromString(@"loadAdAndShow"),
-                (IMP)hook_wm_splash_loadShow, (IMP *)&orig_wm_splash_loadShow);
+                (IMP)hook_wm_splash_show, (IMP *)&orig_wm_splash_show);
+    } else {
+        LOG(@"class miss: WindMillSplashAd");
+    }
 
-    Class wmReward = find_class(@"_TtC11WindMillSDK21WindMillRewardVideoAd",
-                                @"WindMillSDK.WindMillRewardVideoAd");
-    if (wmReward)
+    Class wmReward = NSClassFromString(@"_TtC11WindMillSDK21WindMillRewardVideoAd");
+    if (!wmReward) wmReward = NSClassFromString(@"WindMillSDK.WindMillRewardVideoAd");
+    if (wmReward) {
         swizzle(wmReward, NSSelectorFromString(@"showAdFromRootViewController:options:"),
                 (IMP)hook_wm_reward_show, (IMP *)&orig_wm_reward_show);
+    } else {
+        LOG(@"class miss: WindMillRewardVideoAd");
+    }
 
-    LOG(@"===== NoAd v2 ready =====");
+    LOG(@"===== NoAd v3 ready =====");
 }
