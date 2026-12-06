@@ -1,0 +1,65 @@
+name: build-noad
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "NoAd.m"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: 编译 arm64 dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -dynamiclib -O2 \
+            -isysroot "$SDK" \
+            -miphoneos-version-min=12.0 \
+            -fobjc-arc \
+            -framework Foundation -framework UIKit \
+            -install_name @executable_path/Frameworks/NoAd.dylib \
+            -o NoAd.dylib NoAd.m
+          echo "=== 产物 ==="
+          ls -la NoAd.dylib
+          file NoAd.dylib
+          xcrun vtool -show-build NoAd.dylib || true
+
+      - name: 校验
+        run: |
+          xcrun nm -gU NoAd.dylib | head -20 || true
+          xcrun otool -l NoAd.dylib | grep -A3 LC_BUILD_VERSION || true
+
+      - name: 回写产物到仓库
+        run: |
+          mkdir -p dist
+          cp NoAd.dylib dist/NoAd.dylib
+          base64 -i NoAd.dylib -o dist/NoAd.dylib.b64
+          sha256sum NoAd.dylib > dist/NoAd.sha256 2>/dev/null || shasum -a 256 NoAd.dylib > dist/NoAd.sha256
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > dist/BUILT_AT.txt
+          ls -la dist/
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist
+          git commit -m "build: NoAd.dylib $(date -u +%Y%m%d-%H%M%S)" || echo "无变更"
+          git push
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoAd-dylib
+          path: NoAd.dylib
+          retention-days: 7
