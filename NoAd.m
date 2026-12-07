@@ -144,7 +144,7 @@ static void swizzle(Class cls, NSString *selName, IMP newImp, IMP *outOld) {
     static IMP g_##NAME = NULL;                                             \
     static void hook_##NAME(id self, SEL _cmd, T1 a1) {                     \
         nlog(@"▶ %s  %@  arg=%p", #NAME, NSStringFromClass([self class]),   \
-             (void *)a1);                                                   \
+             (__bridge void *)a1);                                                   \
         dump_stack(#NAME);                                                  \
         if (g_##NAME) ((void (*)(id, SEL, T1))g_##NAME)(self, _cmd, a1);    \
     }
@@ -153,7 +153,7 @@ static void swizzle(Class cls, NSString *selName, IMP newImp, IMP *outOld) {
     static IMP g_##NAME = NULL;                                             \
     static void hook_##NAME(id self, SEL _cmd, T1 a1, T2 a2) {              \
         nlog(@"▶ %s  %@  arg1=%p arg2=%p", #NAME,                           \
-             NSStringFromClass([self class]), (void *)a1, (void *)a2);      \
+             NSStringFromClass([self class]), (__bridge void *)a1, (__bridge void *)a2);      \
         dump_stack(#NAME);                                                  \
         if (g_##NAME) ((void (*)(id, SEL, T1, T2))g_##NAME)(self, _cmd, a1, a2); \
     }
