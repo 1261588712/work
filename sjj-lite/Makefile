@@ -5,6 +5,9 @@ INSTALL_TARGET_PROCESSES = Aweme
 # Theos 默认找小写 layout/，Linux 大小写敏感，显式指向大写 Layout/
 THEOS_LAYOUT_DIR_NAME = Layout
 
+# rootless 环境（Dopamine / palera1n），安装到 /var/jb
+THEOS_PACKAGE_SCHEME = rootless
+
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = sjjlite

@@ -6,4 +6,4 @@ Description: 只保留「主页伪装」与「直播礼物伪装」两个功能�
 Maintainer: YG
 Author: YG
 Section: Tweaks
-Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader
+Depends: ellekit, firmware (>= 15.0), preferenceloader
