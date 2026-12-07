@@ -1,13 +1,18 @@
-// NoAd v14 —— 极简 + 崩溃步进记录
+// NoAd v15 —— 极简 + 崩溃步进记录（埋点修正版）
 //
-// 教训：
+// v14 实测：启动正常、开屏正常关闭、needAd 短路生效，
+// 但发现 PlayerViewController 没有自己的 viewDidAppear:（继承自 UIViewController），
+// 那处埋点被安全校验主动跳过，导致「播放器是否上屏」失去观测点。
+// v15 换成 controlPlayTime:totalTime: —— 播放进度回调，是「真的在播」的最强信号。
+//
+// 历史教训：
 //   v13 编译失败（ARC 禁止 @selector(dealloc)），
 //   且 v13 里 hook dealloc / NSURLSession 属于高危动作：
 //   若目标类没有自己实现该方法，class_getInstanceMethod 会返回父类的 Method，
 //   method_setImplementation 就会把 NSObject/UIViewController 的实现全局替换掉 ——
 //   全进程所有对象都会走进我们的 hook，必崩。
 //
-// v14 因此只做四件事：
+// 当前版本做四件事：
 //   1) patch needAd 判定分支（0x1001d3458 b.eq -> nop）
 //   2) 开屏 SplashViewController 兜底关闭
 //   3) 广告/播放链路埋点（全部带「方法归属」校验，绝不动父类）
@@ -26,7 +31,7 @@
 #import <stdint.h>
 
 #define LOG_TAG  @"[NoAd]"
-#define NOAD_VER @"v14"
+#define NOAD_VER @"v15"
 
 #pragma mark - 日志
 
@@ -239,12 +244,35 @@ static void hook_play_tapped(id self, SEL _cmd) {
     if (g_play_tapped) ((void (*)(id, SEL))g_play_tapped)(self, _cmd);
 }
 
-static IMP g_player_appear = NULL;
+// PlayerViewController 自己没有 viewDidAppear:（继承自 UIViewController），
+// 真正能证明「在播」的是 controlPlayTime:totalTime: —— 反汇编确认参数走 x2/x3
+// （`mov x19, x2`），是整数/指针而非 double，转发安全。
+static IMP g_play_time = NULL;
+static int     g_play_time_hits = 0;
 
-static void hook_player_appear(id self, SEL _cmd, BOOL animated) {
-    step_write("playerAppear");
-    nlog(@"> PlayerViewController.viewDidAppear —— 播放器已上屏");
-    if (g_player_appear) ((void (*)(id, SEL, BOOL))g_player_appear)(self, _cmd, animated);
+static void hook_play_time(id self, SEL _cmd, long t, long total) {
+    g_play_time_hits++;
+    if (g_play_time_hits == 1) {
+        step_write("playing");
+        nlog(@"> 播放开始！controlPlayTime t=%ld total=%ld（第 1 次回调）", t, total);
+    } else {
+        static NSTimeInterval last = 0;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - last >= 5.0) {
+            last = now;
+            nlog(@"  ... 播放中 t=%ld total=%ld（第 %d 次）", t, total, g_play_time_hits);
+        }
+    }
+    if (g_play_time) ((void (*)(id, SEL, long, long))g_play_time)(self, _cmd, t, total);
+}
+
+// 详情页重新回到前台 = 广告/播放器已经收尾
+static IMP g_detail_appear = NULL;
+
+static void hook_detail_appear(id self, SEL _cmd, BOOL animated) {
+    step_write("detailAppear");
+    nlog(@"> PosterVideoInfoViewController.viewDidAppear —— 回到详情页");
+    if (g_detail_appear) ((void (*)(id, SEL, BOOL))g_detail_appear)(self, _cmd, animated);
 }
 
 static IMP g_avplay = NULL;
@@ -284,8 +312,11 @@ static void noad_init(void) {
 
         Class player = NSClassFromString(@"_TtC6Player20PlayerViewController");
         if (!player) player = find_class("PlayerViewController");
-        swizzle_own(player, @selector(viewDidAppear:), (IMP)hook_player_appear,
-                    &g_player_appear, "player");
+        swizzle_own(player, NSSelectorFromString(@"controlPlayTime:totalTime:"),
+                    (IMP)hook_play_time, &g_play_time, "playTime");
+
+        swizzle_own(poster, @selector(viewDidAppear:), (IMP)hook_detail_appear,
+                    &g_detail_appear, "detail");
 
         // AVFoundation 未参与链接，用运行时取类，避免 _OBJC_CLASS_$_AVPlayer 未定义
         Class avp = NSClassFromString(@"AVPlayer");
