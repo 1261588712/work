@@ -16,32 +16,35 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/theos/theos:latest
+      options: --user root
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Toolchain
+      - name: Inspect toolchain
         run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+          echo "THEOS=$THEOS"
+          ls -la "$THEOS/sdks" 2>/dev/null || true
+          clang --version | head -2
+          git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
 
-      - name: Install Theos
+      - name: Adapt deployment target to available SDK
+        working-directory: sjj-lite
         run: |
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-
-      - name: Link Xcode SDK into Theos
-        run: |
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          mkdir -p "$HOME/theos/sdks"
-          ln -sfn "$SDK" "$HOME/theos/sdks/iPhoneOS.sdk"
-          ls -la "$HOME/theos/sdks"
+          MAXSDK=$(ls "$THEOS/sdks" 2>/dev/null | sed -n 's/^iPhoneOS\([0-9.]*\).sdk$/\1/p' | sort -V | tail -1)
+          echo "MAXSDK=$MAXSDK"
+          if [ -n "$MAXSDK" ]; then
+            sed -i "s/iphone:clang:latest:[0-9.]*/iphone:clang:latest:$MAXSDK/" Makefile
+            grep TARGET Makefile
+          fi
 
       - name: Build deb
         working-directory: sjj-lite
         run: |
-          export THEOS="$HOME/theos"
           make clean || true
           make package FINALPACKAGE=1 DEBUG=0 2>&1 | tee build.log
           echo "=== packages ==="
@@ -67,7 +70,7 @@ jobs:
           mkdir -p dist/sjjlite
           cp sjj-lite/packages/*.deb dist/sjjlite/ 2>/dev/null || true
           cp sjj-lite/build.log dist/sjjlite/build.log 2>/dev/null || true
-          shasum -a 256 dist/sjjlite/*.deb > dist/sjjlite/SHA256SUMS.txt 2>/dev/null || true
+          sha256sum dist/sjjlite/*.deb > dist/sjjlite/SHA256SUMS.txt 2>/dev/null || true
           date -u +"%Y-%m-%dT%H:%M:%SZ" > dist/sjjlite/BUILT_AT.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
