@@ -17,19 +17,20 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/theos/theos:latest
-      options: --user root
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+
+      - name: Prepare Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: ${{ github.workspace }}/theos
 
       - name: Inspect toolchain
         run: |
           echo "THEOS=$THEOS"
           ls -la "$THEOS/sdks" 2>/dev/null || true
-          clang --version | head -2
+          clang --version | head -2 || true
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
 
       - name: Adapt deployment target to available SDK
