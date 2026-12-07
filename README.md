@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.2.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.3.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.2.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.3.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,22 @@ killall -9 WeChat
 
 界面上对应"群管理员"这一节：`群内身份` + `管理员专属回复`。
 
+
+### 1.3.0 修复规则保存不住
+
+1.2.0 及以前把配置直接 `writeToFile:` 到 `/var/mobile/Library/Preferences/com.yg.kwreply.plist`。
+微信进程带着 app 沙盒，这个目录写不进去（EPERM），而返回值被忽略了 ——
+结果是规则只活在内存里：加完当场能看到，退出设置页再进（`viewDidLoad` 里会 `reload`）就全空。
+
+现在改成：
+
+- 主存储走 **CFPreferences（域 `com.yg.kwreply`）**，由 cfprefsd 代写，不受 app 沙盒限制；
+- 每次改规则同时写一份 **app 沙盒内副本**（`NSHomeDirectory()/Library/Preferences/`）兜底；
+- 写盘后读回 `__ts` 校验，确认真的进了 cfprefsd；
+- 序列化前做 `CFPropertyListCreateDeepCopy`，规则里混进非 plist 对象会在写盘前被拦下并打日志；
+- 写盘失败会弹窗告知（规则只在本次运行内有效），不会静默丢；
+- 旧版遗留文件在启动时读一次并迁移到新域；
+- 磁盘读不到但内存里还有本轮新增的规则时，`reload` 不清空。
 
 ### 1.2.0 指定对象改用原生选择器
 

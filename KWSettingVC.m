@@ -507,6 +507,16 @@ forRowAtIndexPath:(NSIndexPath *)ip {
     [tv deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationFade];
 }
 
+- (void)warnSaveFailed {
+    UIAlertController *ac =
+        [UIAlertController alertControllerWithTitle:@"规则没能写入磁盘"
+                                            message:@"这次修改只在微信本次运行内有效，重启后会丢失。\n"
+                                                     "通常是偏好域被系统拒绝，Console 里搜 [KWReply] 可以看到具体原因。"
+                                     preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)addRule {
     KWEditVC *vc = [[KWEditVC alloc] initWithStyle:UITableViewStyleGrouped];
     vc.isNew = YES;
@@ -515,6 +525,7 @@ forRowAtIndexPath:(NSIndexPath *)ip {
         [[KWStore shared] addRule:r];
         self->_rules = [[KWStore shared] rules];
         [self.tableView reloadData];
+        if (![KWStore shared].lastSaveOK) [self warnSaveFailed];
     };
     [self kw_push:vc];
 }
@@ -529,6 +540,7 @@ forRowAtIndexPath:(NSIndexPath *)ip {
         [[KWStore shared] replaceRuleAtIndex:index with:nr];
         self->_rules = [[KWStore shared] rules];
         [self.tableView reloadData];
+        if (![KWStore shared].lastSaveOK) [self warnSaveFailed];
     };
     [self kw_push:vc];
 }

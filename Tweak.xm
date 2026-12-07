@@ -62,7 +62,7 @@ static void KWRegisterEntry(void) {
         inv.target = shared;
         inv.selector = @selector(registerControllerWithTitle:version:controller:);
         NSString *title = @"关键词回复";
-        NSString *ver   = @"1.2.0";
+        NSString *ver   = @"1.3.0";
         NSString *cls   = @"KWSettingVC";
         void *p1 = (__bridge void *)title;
         void *p2 = (__bridge void *)ver;
