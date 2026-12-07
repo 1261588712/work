@@ -1,0 +1,9 @@
+Package: com.yg.kwreply
+Name: 关键词回复
+Version: 1.1.0
+Architecture: iphoneos-arm64
+Description: 微信关键词自动回复（独立实现，不依赖其他插件）
+Maintainer: YG
+Author: YG
+Section: Tweaks
+Depends: mobilesubstrate
