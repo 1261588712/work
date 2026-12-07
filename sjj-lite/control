@@ -1,0 +1,9 @@
+Package: com.sjj.lite
+Name: SJJ Lite
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: 只保留「主页伪装」与「直播礼物伪装」两个功能的精简版
+Maintainer: YG
+Author: YG
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader

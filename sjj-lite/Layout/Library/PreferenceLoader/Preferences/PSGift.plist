@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>余额</string>
+			<key>footerText</key>
+			<string>只改礼物面板上显示的钻石数，不涉及任何账户数据。对应二进制 0x4be6c4 读取的 sjj_live_gift_diamonds。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>显示钻石数</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_diamonds</string>
+			<key>default</key>
+			<integer>8888888</integer>
+			<key>keyboard</key>
+			<string>numbersAndPunctuation</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>水印</string>
+			<key>footerText</key>
+			<string>礼物动画上会叠一层「本机模拟 · 未真实送出」的提示条，防止误判。对应二进制 0x4afdfc 的水印策略。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>显示模拟水印</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_watermark</string>
+			<key>default</key>
+			<true/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>允许隐藏水印</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_native_live_gift_hide_watermark</string>
+			<key>default</key>
+			<false/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>隐藏额度</string>
+			<key>get</key>
+			<string>watermarkQuota:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>重置隐藏额度</string>
+			<key>action</key>
+			<string>resetWatermarkQuota:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>连击</string>
+			<key>footerText</key>
+			<string>连续点击同一礼物会在窗口时间内累加为一套连击动画（xN）。对应二进制 0x4a8cb4 的 isFirstCombo 分支与 0x14017ca 关联对象。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用连击累加</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_combo_enabled</string>
+			<key>default</key>
+			<true/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>连击上限</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_combo_max</string>
+			<key>default</key>
+			<integer>99</integer>
+			<key>keyboard</key>
+			<string>numbersAndPunctuation</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>连击窗口（毫秒）</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_combo_window_ms</string>
+			<key>default</key>
+			<integer>3000</integer>
+			<key>keyboard</key>
+			<string>numbersAndPunctuation</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>label</key>
+			<string>每次点击加几</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_combo_step</string>
+			<key>default</key>
+			<integer>1</integer>
+			<key>keyboard</key>
+			<string>numbersAndPunctuation</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>重置连击计数</string>
+			<key>action</key>
+			<string>resetCombo:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>当前连击</string>
+			<key>get</key>
+			<string>comboState:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>状态</string>
+			<key>footerText</key>
+			<string>配置键与原插件完全一致，可以和自己已有的设置共用，不需要重新配一遍。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>本地配置位</string>
+			<key>get</key>
+			<string>localConfigState:</string>
+		</dict>
+
+	</array>
+</dict>
+</plist>

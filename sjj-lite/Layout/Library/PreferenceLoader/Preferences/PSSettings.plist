@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+
+		<!-- ============ 主页伪装 ============ -->
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>主页伪装</string>
+			<key>footerText</key>
+			<string>开启后，你浏览自己主页时显示的是目标账号的资料。资料只在本机渲染。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用主页伪装</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_spoof_account_enabled_v1</string>
+			<key>default</key>
+			<false/>
+			<key>get</key>
+			<string>getProfileEnabled:</string>
+			<key>set</key>
+			<string>setProfileEnabled:specifier:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>伪装按钮</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_spoof_account_profile_button_enabled_v1</string>
+			<key>default</key>
+			<true/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>伪装主页水印</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_spoof_account_home_watermark_enabled_v1</string>
+			<key>default</key>
+			<true/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>从最近浏览的主页伪装</string>
+			<key>action</key>
+			<string>applyFromLastProfile:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>清除伪装缓存</string>
+			<key>action</key>
+			<string>clearSpoof:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>当前目标</string>
+			<key>get</key>
+			<string>currentTarget:</string>
+		</dict>
+
+		<!-- ============ 直播礼物伪装 ============ -->
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>直播礼物伪装</string>
+			<key>footerText</key>
+			<string>拦截本机送礼调用，改用抖音自带的假礼物接口在本地渲染动画和公屏消息。网络请求不会发出，主播收不到，账户不扣钻石。</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>启用礼物伪装</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_toggle</string>
+			<key>default</key>
+			<false/>
+			<key>get</key>
+			<string>getGiftEnabled:</string>
+			<key>set</key>
+			<string>setGiftEnabled:specifier:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>当前状态</string>
+			<key>get</key>
+			<string>giftState:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSTitleValueCell</string>
+			<key>label</key>
+			<string>面板余额显示</string>
+			<key>get</key>
+			<string>fakeBalance:</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>直播间浮标按钮</string>
+			<key>defaults</key>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<key>key</key>
+			<string>sjj_live_gift_entry_enabled</string>
+			<key>default</key>
+			<true/>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>label</key>
+			<string>礼物细节</string>
+			<key>detail</key>
+			<string>PSGiftDetailController</string>
+		</dict>
+
+	</array>
+</dict>
+</plist>
