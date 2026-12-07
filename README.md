@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.1.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.2.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.1.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.2.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -120,6 +120,15 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `管理员专属回复`。
+
+
+### 1.2.0 指定对象改用原生选择器
+
+以前「指定对象 / 排除对象」是个文本框，要手打 wxid。现在点进去直接弹出微信自己的会话多选面板（和转发时选聊天是同一个 `SessionSelectController`），带搜索、带头像、显示群人数，勾完点「下一步」回填。
+
+- 选中项以 `includeUsers` + `includeNames` 双数组保存，前者是 wxid/群 id 参与匹配，后者只用于界面显示；
+- 再点一次该行，可选「重新选择 / 清空」；
+- 老版本微信取不到 `SessionSelectController` 时自动退回原来的文本框，不会崩。
 
 ## 实现要点
 
