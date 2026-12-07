@@ -1,6 +1,7 @@
 // PSConfig.m
 #import "PSConfig.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 NSString *const kPSProfileEnabled        = @"sjj_spoof_account_enabled_v1";
 NSString *const kPSProfileTargetUid      = @"sjj_spoof_account_target_uid_v1";

@@ -33,16 +33,6 @@ jobs:
           clang --version | head -2 || true
           git config --global --add safe.directory "$GITHUB_WORKSPACE" || true
 
-      - name: Adapt deployment target to available SDK
-        working-directory: sjj-lite
-        run: |
-          MAXSDK=$(ls "$THEOS/sdks" 2>/dev/null | sed -n 's/^iPhoneOS\([0-9.]*\).sdk$/\1/p' | sort -V | tail -1)
-          echo "MAXSDK=$MAXSDK"
-          if [ -n "$MAXSDK" ]; then
-            sed -i "s/iphone:clang:latest:[0-9.]*/iphone:clang:latest:$MAXSDK/" Makefile
-            grep TARGET Makefile
-          fi
-
       - name: Build deb
         working-directory: sjj-lite
         run: |
