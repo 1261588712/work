@@ -25,6 +25,7 @@
 #import <mach/mach.h>
 #import <mach-o/dyld.h>
 #import <sys/mman.h>
+#import <libkern/OSCacheControl.h>
 #import <string.h>
 #import <stdint.h>
 
@@ -116,7 +117,7 @@ static void patch_need_ad(void) {
     }
 
     *p = PATCH_NEW;
-    __builtin___clear_cache((char *)p, (char *)p + 4);
+    sys_icache_invalidate(p, 4);
 
     nlog(@"+ 0x%llx 0x%08x -> 0x%08x  needAd 判定已短路", PATCH_VA, cur, *p);
 }
