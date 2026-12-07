@@ -1,0 +1,1 @@
+7efeb93eae933d81a26019f0be7cf34132ab759bef4a7349e7a5340d3dcbf8c6  dist/sjjlite/com.sjj.lite_1.0.0_iphoneos-arm64.deb
