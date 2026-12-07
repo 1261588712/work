@@ -1,1 +1,1 @@
-bd3b30f5511cbbad59b953e3a294c766aa6a0e08458dafbd3626168f4c91fad7  dist/sjjlite/com.sjj.lite_1.0.0_iphoneos-arm64.deb
+b77757f0da860f7d76963a688f46377639e0ade697a7a7b4a0bf96a4e3aabc8f  dist/sjjlite/com.sjj.lite_1.0.0_iphoneos-arm64.deb
