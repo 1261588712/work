@@ -58,6 +58,8 @@ typedef NS_ENUM(NSInteger, KWRoleLevel) {
 @property (nonatomic, copy)   NSArray  *excludeNames;
 @property (nonatomic, assign) NSInteger adminMode;       // 群内身份过滤
 @property (nonatomic, copy)   NSString *adminReplyText;  // 管理员/群主命中时的专属回复
+@property (nonatomic, copy)   NSArray  *adminUsers;      // 手动补充的管理员/群主 wxid（选填）
+@property (nonatomic, copy)   NSArray  *adminNames;      // 与 adminUsers 一一对应的显示名
 @property (nonatomic, assign) BOOL      allowSelf;
 @property (nonatomic, assign) NSInteger timeMode;      // 0 全天  1 时段
 @property (nonatomic, assign) NSInteger hour1, min1, hour2, min2;

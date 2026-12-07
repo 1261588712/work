@@ -24,6 +24,8 @@
         _excludeNames  = @[];
         _adminMode       = KWAdminAny;
         _adminReplyText  = @"";
+        _adminUsers      = @[];
+        _adminNames      = @[];
         _allowSelf     = YES;   // 1.4.0 起默认也响应自己发的消息
         _timeMode      = 0;
         _hour1         = 8;
@@ -77,6 +79,10 @@
     if ([incN isKindOfClass:[NSArray class]]) r.includeNames = incN;
     id excN = d[@"excludeNames"];
     if ([excN isKindOfClass:[NSArray class]]) r.excludeNames = excN;
+    id adm = d[@"adminUsers"];
+    if ([adm isKindOfClass:[NSArray class]]) r.adminUsers = adm;
+    id admN = d[@"adminNames"];
+    if ([admN isKindOfClass:[NSArray class]]) r.adminNames = admN;
 
     return r;
 }
@@ -98,6 +104,8 @@
         @"excludeNames":  self.excludeNames ?: @[],
         @"adminMode":     @(self.adminMode),
         @"adminReplyText": self.adminReplyText ?: @"",
+        @"adminUsers":    self.adminUsers ?: @[],
+        @"adminNames":    self.adminNames ?: @[],
         @"allowSelf":     @(self.allowSelf),
         @"timeMode":      @(self.timeMode),
         @"hour1":         @(self.hour1),

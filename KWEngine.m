@@ -1,6 +1,6 @@
 //
 //  KWEngine.m
-//  1.4.0
+//  1.5.0
 //
 //  相比 1.3.0 的变化：
 //    · 同时挂 AsyncOnPreAddMsg:MsgWrap: 与 AddMsg:MsgWrap:，按会话+发送人+内容去重
@@ -230,117 +230,159 @@ static BOOL KWListMatches(NSArray *list, NSArray *candidates, NSString *sender) 
     return NO;
 }
 
-#pragma mark - 群身份
+#pragma mark - 群资料（群主 / 管理员）
 
-static NSMutableDictionary<NSString *, NSDictionary *> *KWRoleCache(void) {
+static NSMutableDictionary<NSString *, NSDictionary *> *KWGroupCache(void) {
     static NSMutableDictionary *d = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
     return d;
 }
 
-// admins 是微信 CContact 的原生属性；不同版本返回 wxid 数组 / CContact 数组 / 拼好的字符串
-static BOOL KWAdminListContains(id group, NSString *wxid) {
-    id raw = nil;
-
-    if (KWResponds(group, @"admins")) {
-        @try { raw = ((id (*)(id, SEL))objc_msgSend)(group, NSSelectorFromString(@"admins")); }
-        @catch (NSException *e) {}
+// 元素可能是 wxid 字符串，也可能是 CContact 对象
+static NSString *KWEntryWxid(id e) {
+    if ([e isKindOfClass:[NSString class]]) return [(NSString *)e length] ? (NSString *)e : nil;
+    if (!e) return nil;
+    for (NSString *k in @[@"m_nsUsrName", @"m_nsUserName", @"userName", @"wxid"]) {
+        NSString *u = KWStr(e, k);
+        if (u.length) return u;
     }
+    return nil;
+}
 
-    BOOL usable = [raw isKindOfClass:[NSArray class]] ||
-                  [raw isKindOfClass:[NSSet class]] ||
-                  [raw isKindOfClass:[NSString class]];
-
-    if (!usable) {
-        raw = nil;
-        for (NSString *k in @[@"m_nsAdminList", @"nsAdminList", @"m_nsAdmin", @"adminList"]) {
-            @try {
-                id v = [group valueForKey:k];
-                if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]] ||
-                    [v isKindOfClass:[NSString class]]) {
-                    raw = v;
-                    break;
-                }
-            } @catch (NSException *e) {}
-        }
-    }
-    if (!raw) return NO;
+static NSArray<NSString *> *KWAdminArray(id raw) {
+    if (!raw) return @[];
+    NSMutableArray *out = [NSMutableArray array];
 
     if ([raw isKindOfClass:[NSString class]]) {
         NSString *s = raw;
         for (NSString *sep in @[@",", @";", @"|", @"\n", @" "]) {
-            if (![s containsString:sep]) continue;
-            for (NSString *p in [s componentsSeparatedByString:sep]) {
-                NSString *t = [p stringByTrimmingCharactersInSet:
-                               [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if ([t isEqualToString:wxid]) return YES;
-            }
+            if ([s containsString:sep]) s = [s stringByReplacingOccurrencesOfString:sep withString:@"\n"];
         }
-        return [s isEqualToString:wxid];
+        for (NSString *p in [s componentsSeparatedByString:@"\n"]) {
+            NSString *t = [p stringByTrimmingCharactersInSet:
+                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length && ![out containsObject:t]) [out addObject:t];
+        }
+        return out;
     }
 
-    NSArray *list = [raw isKindOfClass:[NSSet class]] ? [raw allObjects] : raw;
-    if (!list.count) return NO;
+    NSArray *list = nil;
+    if ([raw isKindOfClass:[NSSet class]])       list = [raw allObjects];
+    else if ([raw isKindOfClass:[NSArray class]]) list = raw;
+    if (!list.count) return @[];
 
     for (id e in list) {
-        if ([e isKindOfClass:[NSString class]]) {
-            if ([e isEqualToString:wxid]) return YES;
-            continue;
+        NSString *u = KWEntryWxid(e);
+        if (u.length && ![out containsObject:u]) [out addObject:u];
+    }
+    return out;
+}
+
+// 群资料：m_nsOwner 是群主 wxid，admins 是管理员 wxid 数组（原包用的就是这两个）
+// 读失败按 5 秒短缓存重试，成功后缓存 60 秒
+static NSDictionary *KWGroupInfo(NSString *groupId) {
+    if (!groupId.length) return nil;
+
+    NSMutableDictionary *cache = KWGroupCache();
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+
+    @synchronized (cache) {
+        NSDictionary *c = cache[groupId];
+        if (c) {
+            double ttl = [c[@"ok"] boolValue] ? 60.0 : 5.0;
+            if (now - [c[@"ts"] doubleValue] < ttl) return c;
         }
-        for (NSString *k in @[@"m_nsUsrName", @"m_nsUserName", @"userName", @"wxid"]) {
-            NSString *u = KWStr(e, k);
-            if (u.length && [u isEqualToString:wxid]) return YES;
+    }
+
+    id g = KWContactFor(groupId);
+    NSString *owner = @"";
+    NSArray *admins = @[];
+
+    if (g) {
+        NSString *o = KWStr(g, @"m_nsOwner");
+        if (!o.length) o = KWStr(g, @"owner");
+        if (!o.length) {
+            @try {
+                id v = [g valueForKey:@"m_nsOwner"];
+                if ([v isKindOfClass:[NSString class]]) o = v;
+            } @catch (NSException *e) {}
         }
+        if (o.length) owner = o;
+
+        id raw = KWCall(g, @"admins");
+        if (!raw) {
+            for (NSString *k in @[@"m_nsAdminList", @"nsAdminList", @"adminList", @"m_nsAdmin"]) {
+                @try {
+                    id v = [g valueForKey:k];
+                    if ([v isKindOfClass:[NSArray class]] || [v isKindOfClass:[NSSet class]] ||
+                        [v isKindOfClass:[NSString class]]) { raw = v; break; }
+                } @catch (NSException *e) {}
+            }
+        }
+        admins = KWAdminArray(raw);
+    }
+
+    NSDictionary *info = @{@"owner":  owner,
+                           @"admins": admins,
+                           @"ok":     @(owner.length > 0 || admins.count > 0),
+                           @"found":  @(g != nil),
+                           @"ts":     @(now)};
+
+    @synchronized (cache) {
+        if (cache.count > 256) [cache removeAllObjects];
+        cache[groupId] = info;
+    }
+    return info;
+}
+
+static BOOL KWUserInList(NSArray *list, NSString *wxid) {
+    if (![list isKindOfClass:[NSArray class]] || !list.count || !wxid.length) return NO;
+    for (id e in list) {
+        NSString *u = KWEntryWxid(e);
+        if (u.length && [u isEqualToString:wxid]) return YES;
     }
     return NO;
 }
 
-static NSString *KWRoleCacheKey(NSString *groupId, NSString *wxid) {
-    return [NSString stringWithFormat:@"%@|%@", groupId ?: @"", wxid ?: @""];
+static NSString *KWRoleName(NSInteger role) {
+    if (role >= KWRoleOwner) return @"群主";
+    if (role >= KWRoleAdmin) return @"管理员";
+    return @"普通成员";
 }
 
-static NSInteger KWResolveRole(NSString *groupId, NSString *wxid, BOOL *resolved) {
-    if (resolved) *resolved = NO;
+// 判定某人在群里的身份。
+// resolved = NO 表示群资料读不到、也没配手动名单 —— 此时调用方要跳过并写诊断，
+// 不能放行，否则“只回群主/管理员”会变成“群里所有人都回”。
+static NSInteger KWRoleForRule(KWRule *r, NSString *groupId, NSString *wxid,
+                               BOOL *resolved, BOOL *fromManual) {
+    if (resolved)   *resolved = NO;
+    if (fromManual) *fromManual = NO;
     if (!groupId.length || !wxid.length) return KWRoleMember;
 
-    NSMutableDictionary *cache = KWRoleCache();
-    NSString *key = KWRoleCacheKey(groupId, wxid);
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-
-    @synchronized (cache) {
-        NSDictionary *c = cache[key];
-        if (c && now - [c[@"ts"] doubleValue] < 60.0) {
-            if (resolved) *resolved = [c[@"ok"] boolValue];
-            return [c[@"role"] integerValue];
-        }
-    }
-
+    NSDictionary *info = KWGroupInfo(groupId);
     NSInteger role = KWRoleMember;
-    BOOL ok = NO;
-    id group = KWContactFor(groupId);
-    if (group) {
-        NSString *owner = KWStr(group, @"m_nsOwner");
-        if (!owner.length) owner = KWStr(group, @"owner");
+    BOOL ok = [info[@"ok"] boolValue];
 
-        id admins = KWCall(group, @"admins");
-        BOOL hasAdmins = [admins isKindOfClass:[NSArray class]] && [(NSArray *)admins count] > 0;
-
-        if (owner.length || hasAdmins) ok = YES;   // 至少读到了群资料
+    if (ok) {
+        NSString *owner = info[@"owner"];
         if (owner.length && [owner isEqualToString:wxid]) {
             role = KWRoleOwner;
-        } else if (KWAdminListContains(group, wxid)) {
+        } else if (KWUserInList(info[@"admins"], wxid)) {
             role = KWRoleAdmin;
         }
     }
 
-    if (resolved) *resolved = ok;
-    @synchronized (cache) {
-        if (cache.count > 512) [cache removeAllObjects];
-        cache[key] = @{@"role": @(role), @"ts": @(now), @"ok": @(ok)};
+    if (role == KWRoleMember && KWUserInList(r.adminUsers, wxid)) {
+        role = KWRoleAdmin;      // 手动名单里的人一律按管理员对待
+        ok = YES;
+        if (fromManual) *fromManual = YES;
     }
+
+    if (resolved) *resolved = ok;
     return role;
 }
+
 
 #pragma mark - 发送
 
@@ -483,7 +525,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        KWDiagLog(@"加载完成 · 版本 1.4.0 · domain=com.yg.kwreply");
+        KWDiagLog(@"加载完成 · 版本 1.5.0 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
         KWDiagLog(@"规则 %lu 条 · 全局开关=%@",
                   (unsigned long)[[KWStore shared] rules].count,
@@ -572,6 +614,9 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         return;
     }
 
+    // 会话 id 是 @chatroom，就一定是群 —— 避免群标记取错导致身份过滤被当成私聊跳过
+    if (!isGroup && [chatId hasSuffix:@"@chatroom"]) isGroup = YES;
+
     NSString *sender = isSelf ? (local ?: fromUsr) : fromUsr;
     if (!sender.length) sender = fromUsr;
 
@@ -650,27 +695,30 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
             continue;
         }
 
-        // 群内身份
+        // 群内身份：指定群 + “群主/管理员” = 只回这两个身份，其他人一律不打扰
         NSInteger role = KWRoleMember;
         if (r.adminMode != KWAdminAny) {
             if (!isGroup) { KWDiagLog(@"%@ 跳过：身份过滤只对群聊生效", tag); continue; }
 
-            BOOL resolved = NO;
-            role = KWResolveRole(chatId, sender, &resolved);
+            BOOL resolved = NO, manual = NO;
+            role = KWRoleForRule(r, chatId, sender, &resolved, &manual);
             if (!resolved) {
-                // 群资料读不到时不做拦截，否则会永远静默不回
-                KWDiagLog(@"%@ 提示：读不到群资料，身份过滤这次放行", tag);
-                role = KWRoleOwner;
-            } else if (r.adminMode == KWAdminOwner && role < KWRoleOwner) {
-                KWDiagLog(@"%@ 跳过：发送者不是群主", tag);
-                continue;
-            } else if (r.adminMode == KWAdminOwnerAdmin && role < KWRoleAdmin) {
-                KWDiagLog(@"%@ 跳过：发送者不是群主/管理员", tag);
+                KWDiagLog(@"%@ 跳过：读不到群资料，无法确认 %@ 是不是群主/管理员。"
+                          "到规则里「补充管理员」手动选他，或把身份改成“不限”", tag, sender ?: @"?");
                 continue;
             }
+            if (r.adminMode == KWAdminOwner && role < KWRoleOwner) {
+                KWDiagLog(@"%@ 跳过：%@ 是%@，本规则只回群主", tag, sender ?: @"?", KWRoleName(role));
+                continue;
+            }
+            if (r.adminMode == KWAdminOwnerAdmin && role < KWRoleAdmin) {
+                KWDiagLog(@"%@ 跳过：%@ 是%@，本规则只回群主/管理员", tag, sender ?: @"?", KWRoleName(role));
+                continue;
+            }
+            KWDiagLog(@"%@ 身份 ✓ %@%@", tag, KWRoleName(role), manual ? @"（手动名单）" : @"");
         } else if (isGroup && r.adminReplyText.length > 0) {
-            BOOL resolved = NO;
-            role = KWResolveRole(chatId, sender, &resolved);
+            BOOL resolved = NO, manual = NO;
+            role = KWRoleForRule(r, chatId, sender, &resolved, &manual);
         }
 
         // 关键词
@@ -795,7 +843,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      1.4.0\n"];
+    [s appendFormat:@"版本      1.5.0\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
 
     NSString *wxid = KWLocalWxid();
@@ -829,7 +877,8 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
             [s appendFormat:@"（%lu 个）", (unsigned long)r.includeUsers.count];
         }
         [s appendString:@"\n"];
-        [s appendFormat:@"  身份    %@ · 自己也触发 %@\n", am, r.allowSelf ? @"是" : @"否"];
+        [s appendFormat:@"  身份    %@ · 自己也触发 %@%@\n", am, r.allowSelf ? @"是" : @"否",
+         r.adminUsers.count ? [NSString stringWithFormat:@" · 手动管理员 %lu 人", (unsigned long)r.adminUsers.count] : @""];
         [s appendFormat:@"  回复    %lu 字%@%@\n", (unsigned long)r.replyText.length,
          r.adminReplyText.length ? @" · 管理员专属语" : @"",
          r.delaySeconds > 0 ? [NSString stringWithFormat:@" · 延时 %.1fs", r.delaySeconds] : @""];
@@ -842,21 +891,44 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
                 id u = r.includeUsers[j];
                 if (![u isKindOfClass:[NSString class]] || ![u length]) continue;
                 NSString *name = (j < r.includeNames.count) ? r.includeNames[j] : @"";
+                BOOL isRoom = [u hasSuffix:@"@chatroom"];
                 id c = KWContactFor(u);
                 if (!c) {
                     [s appendFormat:@"  ✗ %@ %@ —— 联系人里查不到，可能是群已解散/号已删\n", u, name];
                     continue;
                 }
-                NSString *owner = KWStr(c, @"m_nsOwner");
-                id admins = KWCall(c, @"admins");
-                NSUInteger ac = [admins isKindOfClass:[NSArray class]] ? [admins count] : 0;
-                [s appendFormat:@"  ✓ %@ %@%@", u, name,
-                 [u hasSuffix:@"@chatroom"] ? @"（群）" : @"（联系人）"];
-                if ([u hasSuffix:@"@chatroom"]) {
-                    [s appendFormat:@" 群主=%@ 管理员=%lu 人", owner.length ? owner : @"?", (unsigned long)ac];
+                [s appendFormat:@"  ✓ %@ %@%@", u, name, isRoom ? @"（群）" : @"（联系人）"];
+
+                if (isRoom) {
+                    NSDictionary *gi = KWGroupInfo(u);
+                    if ([gi[@"ok"] boolValue]) {
+                        NSArray *a = gi[@"admins"];
+                        NSUInteger n = MIN((NSUInteger)3, a.count);
+                        NSString *preview = n ? [[a subarrayWithRange:NSMakeRange(0, n)]
+                                                 componentsJoinedByString:@","] : @"无";
+                        [s appendFormat:@"\n      群主=%@ 管理员=%lu 人[%@%@]", gi[@"owner"],
+                         (unsigned long)a.count, preview, a.count > n ? @",…" : @""];
+                        if (r.adminMode != KWAdminAny) {
+                            [s appendString:@" → 只回群主/管理员"];
+                        }
+                    } else {
+                        [s appendFormat:@"\n      ⚠️ 读不到群资料，身份过滤会跳过这个群；"
+                                          "到规则里「补充管理员」手动指定谁能触发"];
+                    }
                 }
                 [s appendString:@"\n"];
             }
+        }
+
+        if (r.adminUsers.count) {
+            NSMutableArray *an = [NSMutableArray array];
+            for (NSUInteger j = 0; j < r.adminUsers.count; j++) {
+                NSString *u = r.adminUsers[j];
+                if (![u isKindOfClass:[NSString class]] || !u.length) continue;
+                NSString *nm = (j < r.adminNames.count) ? r.adminNames[j] : @"";
+                [an addObject:nm.length ? [NSString stringWithFormat:@"%@(%@)", nm, u] : u];
+            }
+            [s appendFormat:@"  手动管理员 %@\n", [an componentsJoinedByString:@"、"]];
         }
     }
 

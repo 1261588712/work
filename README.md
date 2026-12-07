@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.4.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.5.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.4.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.5.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -97,6 +97,7 @@ killall -9 WeChat
 |---|---|---|
 | `adminMode` | 0 / 1 / 2 | 0 不限（任何人）；1 仅群主；2 群主 + 管理员 |
 | `adminReplyText` | 文本 | 管理员命中时用这段替代 `replyText`，留空则沿用 `replyText` |
+| `adminUsers` | wxid 数组 | 手动补充名单，选填。里面的人一律按管理员对待 |
 
 身份来源：`CContact` 的 `m_nsOwner`（群主）和 `admins`（管理员列表）——原包的 `isAdmin:by:` 用的也是这两个，
 不是自己维护的名单。判定结果按 `群id|wxid` 缓存 60 秒，管理员变动一分钟内自动跟上。
@@ -119,7 +120,22 @@ killall -9 WeChat
 - `scope=1` 时 `includeUsers` 里只放群 id。把成员 wxid 也放进去的话，那个人在任何群都会触发规则。
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
-界面上对应"群管理员"这一节：`群内身份` + `管理员专属回复`。
+界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 1.5.0 修「指定群 + 只回群主管理员」不生效
+
+1.4.0 在群资料读不到时选择"放行"，于是"只回管理员"退化成"群里所有人都回"。
+这一版把判定改成一次就把话说死：
+
+| 情况 | 1.4.0 | 1.5.0 |
+|---|---|---|
+| 群资料读得到 | 按群主/管理员名单判定 | 同左，另把「群主 / 管理员 3 人 / 普通成员」写进日志 |
+| 群资料读不到 | 当成群主放行 → 全员都回 | **跳过**，日志给出补救办法；规则里手动指定名单即可恢复 |
+| 群标记取错 | `isGroup=NO` → 身份过滤误判成私聊跳过 | 会话 id 以 `@chatroom` 结尾就补判成群 |
+| 管理员名单形态 | 只认 NSArray | 字符串 / NSSet / CContact 数组统一归一成 wxid |
+
+`adminUsers` 是这一版加的兜底：某个版本取不到 `admins` 时，在规则里手动勾选群主和管理员，
+他们照样按管理员走，不用等微信版本适配。
 
 
 ### 1.4.0 修「规则建好了但不回」

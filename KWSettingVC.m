@@ -139,13 +139,15 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
     KWField *f16 = [self f:@"群内身份" key:@"adminMode" kind:KWFieldChoice
                   choices:@[@"不限（任何人）", @"仅群主", @"群主 + 管理员"]];
+    KWField *f18 = [self f:@"补充管理员" key:@"adminUsers" kind:KWFieldUser
+                    hint:@"选填。勾选后这些人一律按管理员对待，群资料读不到时靠它兜底"];
     KWField *f17 = [self f:@"管理员专属回复" key:@"adminReplyText" kind:KWFieldLongText
                     hint:@"留空则用上面的回复内容；仅群聊生效"];
 
     _sections = @[@[f0, f1, f2, f3],
                   @[f4, f5, f6, f7, f8, f9],
                   @[f10, f11, f12, f13],
-                  @[f16, f17],
+                  @[f16, f18, f17],
                   @[f14, f15]];
 }
 
@@ -170,6 +172,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     if ([f.key isEqualToString:@"adminReplyText"]) return self.rule.adminReplyText ?: @"";
     if ([f.key isEqualToString:@"includeUsers"]) return [self.rule.includeUsers componentsJoinedByString:@","];
     if ([f.key isEqualToString:@"excludeUsers"]) return [self.rule.excludeUsers componentsJoinedByString:@","];
+    if ([f.key isEqualToString:@"adminUsers"])   return [self.rule.adminUsers componentsJoinedByString:@","];
     if ([f.key isEqualToString:@"delaySeconds"]) return [NSString stringWithFormat:@"%.2f", self.rule.delaySeconds];
     if ([f.key isEqualToString:@"cooldown"])     return [NSString stringWithFormat:@"%ld", (long)self.rule.cooldown];
     if ([f.key isEqualToString:@"timeRange"]) {
@@ -190,11 +193,32 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     return NO;
 }
 
+- (NSArray *)idsFor:(KWField *)f {
+    if ([f.key isEqualToString:@"includeUsers"]) return self.rule.includeUsers;
+    if ([f.key isEqualToString:@"excludeUsers"]) return self.rule.excludeUsers;
+    return self.rule.adminUsers;
+}
+
+- (NSArray *)namesFor:(KWField *)f {
+    if ([f.key isEqualToString:@"includeUsers"]) return self.rule.includeNames;
+    if ([f.key isEqualToString:@"excludeUsers"]) return self.rule.excludeNames;
+    return self.rule.adminNames;
+}
+
+- (void)setIds:(NSArray *)ids names:(NSArray *)names for:(KWField *)f {
+    if ([f.key isEqualToString:@"includeUsers"]) {
+        self.rule.includeUsers = ids; self.rule.includeNames = names;
+    } else if ([f.key isEqualToString:@"excludeUsers"]) {
+        self.rule.excludeUsers = ids; self.rule.excludeNames = names;
+    } else {
+        self.rule.adminUsers = ids; self.rule.adminNames = names;
+    }
+}
+
 - (NSString *)detailFor:(KWField *)f {
     if (f.kind == KWFieldUser) {
-        BOOL isInc = [f.key isEqualToString:@"includeUsers"];
-        NSArray *ids   = isInc ? self.rule.includeUsers   : self.rule.excludeUsers;
-        NSArray *names = isInc ? self.rule.includeNames   : self.rule.excludeNames;
+        NSArray *ids   = [self idsFor:f];
+        NSArray *names = [self namesFor:f];
         if (!ids.count) return @"未选择";
         NSString *joined = (names.count == ids.count)
                          ? [names componentsJoinedByString:@"、"]
@@ -234,9 +258,10 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
         return @"指定/排除对象点进去即可从微信会话列表勾选，支持群聊与私聊；再点一次可重选或清空。";
     }
     if (s == 3) {
-        return @"群内身份取自群资料里的群主与管理员列表，非群聊规则不生效。"
-               @"需要“只有管理员说关键词才回复”时，把身份设为“群主 + 管理员”；"
-               @"想让管理员看到另一段话，就填下面的专属回复，留空则与管理员的回复一致。";
+        return @"用途：作用范围选“指定的人/群”、指定对象勾选某个群，身份选“群主 + 管理员”，"
+               @"这个群就只回群主和管理员，其他人发什么都不回。\n"
+               @"身份取自群资料的群主与管理员列表；读不到群资料时会跳过该群，"
+               @"这时在“补充管理员”里手动勾选谁能触发即可。";
     }
     return nil;
 }
@@ -329,14 +354,15 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     if ([f.key isEqualToString:@"delaySeconds"]) self.rule.delaySeconds = [v doubleValue];
     if ([f.key isEqualToString:@"cooldown"])     self.rule.cooldown = [v integerValue];
 
-    if ([f.key isEqualToString:@"includeUsers"] || [f.key isEqualToString:@"excludeUsers"]) {
+    if ([f.key isEqualToString:@"includeUsers"] ||
+        [f.key isEqualToString:@"excludeUsers"] ||
+        [f.key isEqualToString:@"adminUsers"]) {
         NSMutableArray *arr = [NSMutableArray array];
         for (NSString *s in [v componentsSeparatedByString:@","]) {
             NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
             if (t.length) [arr addObject:t];
         }
-        if ([f.key isEqualToString:@"includeUsers"]) self.rule.includeUsers = arr;
-        else                                         self.rule.excludeUsers = arr;
+        [self setIds:arr names:arr for:f];
     }
 
     if ([f.key isEqualToString:@"timeRange"]) {
@@ -353,9 +379,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 #pragma mark 对象选择
 
 - (void)pickUsersFor:(KWField *)f {
-    BOOL isInc = [f.key isEqualToString:@"includeUsers"];
-    NSArray *curIds   = isInc ? self.rule.includeUsers : self.rule.excludeUsers;
-    NSArray *curNames = isInc ? self.rule.includeNames : self.rule.excludeNames;
+    NSArray *curIds   = [self idsFor:f];
+    NSArray *curNames = [self namesFor:f];
 
     if (!curIds.count) {
         [self openPickerFor:f];
@@ -373,8 +398,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
                                         handler:^(UIAlertAction *a) { [self openPickerFor:f]; }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
                                         handler:^(UIAlertAction *a) {
-        if (isInc) { self.rule.includeUsers = @[]; self.rule.includeNames = @[]; }
-        else       { self.rule.excludeUsers = @[]; self.rule.excludeNames = @[]; }
+        [self setIds:@[] names:@[] for:f];
         [self.tableView reloadData];
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -382,17 +406,16 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 }
 
 - (void)openPickerFor:(KWField *)f {
-    BOOL isInc = [f.key isEqualToString:@"includeUsers"];
+    BOOL isAdminList = [f.key isEqualToString:@"adminUsers"];
     __weak KWEditVC *weakSelf = self;
     [KWSelect presentFrom:self
                 onlyGroup:NO
-                 maxCount:200
-                 selected:(isInc ? self.rule.includeUsers : self.rule.excludeUsers)
+                 maxCount:isAdminList ? 50 : 200
+                 selected:[self idsFor:f]
                    onDone:^(NSArray<NSString *> *ids, NSArray<NSString *> *names) {
         KWEditVC *s = weakSelf;
         if (!s) return;
-        if (isInc) { s.rule.includeUsers = ids; s.rule.includeNames = names; }
-        else       { s.rule.excludeUsers = ids; s.rule.excludeNames = names; }
+        [s setIds:ids names:names for:f];
         [s.tableView reloadData];
     }];
 }
