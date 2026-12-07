@@ -46,6 +46,7 @@
 #import "PSConfig.h"
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 #pragma mark - 类缓存
 
@@ -349,8 +350,8 @@ static BOOL PSGiftDispatchFake(id paramModel, id anchor) {
                 impl,
                 NSSelectorFromString(@"callWithParamModel:completionHandler:"),
                 paramModel,
-                ^(id result, NSError *err) {
-                    if (err) PSLog(@"fake gift error: %@", err);
+                ^(id result, NSError *completionErr) {
+                    if (completionErr) PSLog(@"fake gift error: %@", completionErr);
                 });
             return YES;
         }
