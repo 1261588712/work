@@ -336,10 +336,10 @@ static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
 // 只认明确的广告 SDK 前缀 / "XxxAdYyy" 形式，避免误拦普通弹窗
 static BOOL is_ad_controller(NSString *cn) {
     if (!cn.length) return NO;
-    static NSArray *kws = @[@"Reward", @"reward", @"Splash", @"WindMill",
-                            @"BZi", @"CSJ", @"GDT", @"Sigmob", @"BUAd"];
-    for (NSString *k in kws) {
-        if ([cn containsString:k]) return YES;
+    static const char *kws[] = {"Reward", "reward", "Splash", "WindMill",
+                                "BZi", "CSJ", "GDT", "Sigmob", "BUAd"};
+    for (int i = 0; i < (int)(sizeof(kws) / sizeof(kws[0])); i++) {
+        if ([cn containsString:[NSString stringWithUTF8String:kws[i]]]) return YES;
     }
     NSRange r = [cn rangeOfString:@"Ad"];
     while (r.location != NSNotFound) {
