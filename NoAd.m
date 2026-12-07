@@ -16,7 +16,6 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <mach/mach.h>
@@ -288,7 +287,9 @@ static void noad_init(void) {
         swizzle_own(player, @selector(viewDidAppear:), (IMP)hook_player_appear,
                     &g_player_appear, "player");
 
-        swizzle_own([AVPlayer class], @selector(play), (IMP)hook_avplay, &g_avplay, "avplay");
+        // AVFoundation 未参与链接，用运行时取类，避免 _OBJC_CLASS_$_AVPlayer 未定义
+        Class avp = NSClassFromString(@"AVPlayer");
+        swizzle_own(avp, NSSelectorFromString(@"play"), (IMP)hook_avplay, &g_avplay, "avplay");
 
         nlog(@"===== NoAd %@ ready =====", NOAD_VER);
         step_write("ready");
