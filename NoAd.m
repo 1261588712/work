@@ -1,24 +1,38 @@
-// NoAd v16 —— 分诊版（最小改动 + 崩溃现场记录）
+// NoAd v17 —— 取证版
 //
-// 当前症状：点击进入影片详情页就闪退，到不了播放按钮。
+// 相比 v16 的改动，全部围绕「把未知变成日志里的一行」：
 //
-// 已排除：
-//   needAd 判定（0x1001d3458）只在播放函数 0x1001d30b8 内，
-//   而详情页 viewDidAppear: (0x1001dad74) 只调 0x1001dac3c / 0x1001da494，
-//   两者读的是字段表 0xbc8 槽，needAd 是 0xb38 槽 —— 详情页不走那段代码。
+//  1) 重复注入检测：枚举所有已加载镜像，打印每个含 "NoAd" 的路径 + slide。
+//     日志里出现两个 NoAd 镜像 = 旧 dylib 没删干净 → 两个 dylib 互相盖 IMP，
+//     Swift 方法链断裂，一进详情页就崩。这是当前最可疑的崩溃元凶。
 //
-// 因此 v16 只保留三件事，用来隔离变量：
-//   1) 开屏 SplashViewController 兜底关闭
-//   2) 崩溃现场记录：signal handler 抓 SIGSEGV/SIGABRT/SIGBUS/SIGILL + backtrace
-//      → 写 Documents/noad_crash，直接给出崩溃地址，可映射回函数
-//   3) needAd 补丁改为开关式：只有 Documents/noad_patch 存在时才打
-//      默认不打 —— 这样"进详情页是否还崩"就能判定补丁是不是元凶
+//  2) 补丁点取证：无论开关如何，先把 0x1001d3458 处的实际指令打出来。
+//       0x54001d80 = 原始 b.eq   → 装的是 TrollFools 注入的原包
+//       0xd503201f = nop         → 装的是 build_ipa.py 重打包的 IPA，补丁已在文件里
+//     这条决定了 v16「关补丁还崩」那次对照是否成立（若是重打包包，则不成立）。
+//
+//  3) 崩溃现场回显：启动时若存在 Documents/noad_crash，直接把内容打进日志并改名。
+//     不用再去翻文件，一次日志粘贴就够。
+//
+//  4) 心跳：后台线程每秒写 Documents/noad_beat 时间戳。
+//     崩了但没有 noad_crash → 说明不是信号崩溃（被看门狗/watchdog 杀掉或 SIGKILL），
+//     靠「上次最后心跳」和「本次启动」的时间差就能判定。
+//
+//  5) 面包屑：给 Player/WindMill 命名空间下的 UIViewController 子类挂
+//     viewDidLoad / viewWillAppear: / viewDidAppear: 三种只读探针，
+//     打印类名并写 noad_step。崩溃前最后一行就是崩在哪个页面。
+//
+//  6) NSException handler：Swift/ObjC 抛异常导致的崩溃，signal 抓不到，用这个抓。
+//
+// 开关（Documents 下建文件，重启生效）：
+//   noad_bare   不装任何 swizzle，只保留崩溃记录 → 判定崩溃是否由本 dylib 引起
+//   noad_nopatch 不打 needAd 补丁（默认打）
 //
 // 用法：
-//   先直接装（默认不打补丁）→ 进详情页
-//     不崩 → 补丁是元凶，改用别的打法
-//     崩   → 看 Documents/noad_crash
-//   想启用补丁：在 Documents 下新建空文件 noad_patch，重启 App
+//   1. 卸载所有旧的注入，只装这一个 dylib
+//   2. 启动 → 进影片页 → 让它崩（或退出）
+//   3. 再启动一次 → 把日志里 [NoAd] 开头的行全部贴出来
+//      第二次启动会把上次的崩溃现场自动打印出来
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
@@ -35,20 +49,33 @@
 #import <stdlib.h>
 #import <string.h>
 #import <stdint.h>
+#import <pthread.h>
+#import <time.h>
 
 #define LOG_TAG  @"[NoAd]"
-#define NOAD_VER @"v16"
+#define NOAD_VER @"v17"
 
 #pragma mark - 路径
 
+static char gDocDir[512];
 static char gCrashPath[512];
 static char gStepPath[512];
+static char gBeatPath[512];
 
 static void init_paths(void) {
     const char *home = getenv("HOME");
     if (!home) return;
+    snprintf(gDocDir,    sizeof(gDocDir),    "%s/Documents", home);
     snprintf(gCrashPath, sizeof(gCrashPath), "%s/Documents/noad_crash", home);
     snprintf(gStepPath,  sizeof(gStepPath),  "%s/Documents/noad_step",  home);
+    snprintf(gBeatPath,  sizeof(gBeatPath),  "%s/Documents/noad_beat",  home);
+}
+
+static BOOL flag_exists(const char *name) {
+    if (!gDocDir[0]) return NO;
+    char p[600];
+    snprintf(p, sizeof(p), "%s/%s", gDocDir, name);
+    return access(p, F_OK) == 0;
 }
 
 #pragma mark - 崩溃现场（signal handler，只用 C 接口）
@@ -60,7 +87,7 @@ static void crash_handler(int sig, siginfo_t *info, void *uctx) {
     char buf[2048];
     int len = 0;
     len += snprintf(buf + len, sizeof(buf) - len,
-                    "=== NoAd %s crash ===\n"
+                    "=== NoAd %s 信号崩溃 ===\n"
                     "signal=%d  addr=%p  frames=%d\n",
                     NOAD_VER, sig, info ? info->si_addr : NULL, n);
     for (int i = 0; i < n && len < (int)sizeof(buf) - 40; i++) {
@@ -78,6 +105,22 @@ static void crash_handler(int sig, siginfo_t *info, void *uctx) {
     raise(sig);
 }
 
+// Swift/ObjC 未捕获异常：signal 完全不经过，只能靠这个
+static void exception_handler(NSException *e) {
+    NSString *s = [NSString stringWithFormat:
+        @"=== NoAd %s 异常崩溃 ===\nname=%@\nreason=%@\n%@\n\n",
+        NOAD_VER,
+        e.name ?: @"?",
+        e.reason ?: @"?",
+        [e.callStackSymbols componentsJoinedByString:@"\n"]];
+    NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open(gCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        write(fd, d.bytes, d.length);
+        close(fd);
+    }
+}
+
 static void install_crash_handler(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -90,6 +133,7 @@ static void install_crash_handler(void) {
     sigaction(SIGILL,  &sa, NULL);
     sigaction(SIGFPE,  &sa, NULL);
     sigaction(SIGTRAP, &sa, NULL);
+    NSSetUncaughtExceptionHandler(exception_handler);
 }
 
 #pragma mark - 日志
@@ -129,11 +173,11 @@ static void nlog(NSString *fmt, ...) {
     [gLogLock unlock];
 }
 
-#pragma mark - 步进（POSIX 写，避免在定时器/线程里踩 Foundation）
+#pragma mark - 步进 / 心跳（POSIX 写，避免在探针里踩 Foundation 锁）
 
 static void step_write(const char *tag) {
     if (!gStepPath[0]) return;
-    char buf[128];
+    char buf[192];
     int len = snprintf(buf, sizeof(buf), "%s|%s", NOAD_VER, tag);
     int fd = open(gStepPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) {
@@ -146,7 +190,7 @@ static void step_report(void) {
     if (!gStepPath[0]) return;
     int fd = open(gStepPath, O_RDONLY);
     if (fd < 0) return;
-    char buf[128] = {0};
+    char buf[192] = {0};
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
     if (n <= 0) return;
@@ -160,41 +204,152 @@ static void step_report(void) {
     }
 }
 
-#pragma mark - 运行时二进制补丁（默认关闭）
+static void *beat_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        char buf[32];
+        int len = snprintf(buf, sizeof(buf), "%llu", (unsigned long long)time(NULL));
+        int fd = open(gBeatPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            write(fd, buf, len);
+            close(fd);
+        }
+        sleep(1);
+    }
+    return NULL;
+}
 
-#define PATCH_VA   0x1001d3458ULL
-#define PATCH_WANT 0x54001D80u
-#define PATCH_NEW  0xD503201Fu
+static void start_beat(void) {
+    // 先读上一次的最后一拍，判断上次是「崩了」还是「无信号死亡」
+    long long last = 0;
+    int fd = open(gBeatPath, O_RDONLY);
+    if (fd >= 0) {
+        char buf[32] = {0};
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) last = atoll(buf);
+    }
+    long long now = (long long)time(NULL);
+    if (last > 0) {
+        long long gap = now - last;
+        nlog(@"上次最后一拍 %lld 秒前", gap);
+        if (gap > 0 && gap < 120) {
+            nlog(@"  → 间隔很短，若上面没有崩溃现场，说明不是信号崩溃（被 SIGKILL / 看门狗杀掉）");
+        }
+    } else {
+        nlog(@"首次运行（无心跳记录）");
+    }
 
-static uintptr_t find_main_base(void) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, beat_thread, NULL) == 0) {
+        pthread_detach(th);
+    }
+}
+
+#pragma mark - 镜像取证
+
+static uintptr_t gMainSlide = 0;
+
+static void report_images(void) {
     uint32_t cnt = _dyld_image_count();
+    int hits = 0;
+
+    for (uint32_t i = 0; i < cnt; i++) {
+        const char *nm = _dyld_get_image_name(i);
+        if (!nm) continue;
+        NSString *s = @(nm);
+        if ([s containsString:@"NoAd"]) {
+            hits++;
+            nlog(@"  镜像[%u] slide=0x%llx  %@",
+                 i, (unsigned long long)_dyld_get_image_vmaddr_slide(i), s);
+        }
+    }
+
+    if (hits >= 2) {
+        nlog(@"!!! 同时加载了 %d 个 NoAd 镜像 —— 旧版本没删干净", hits);
+        nlog(@"!!! 两个 dylib 会互相盖 IMP，Swift 方法链断裂，这正是进详情页闪退的典型成因");
+        nlog(@"!!! 去注入工具里删掉所有旧的，只留一个再测");
+    } else if (hits == 1) {
+        nlog(@"注入干净：只有 1 个 NoAd 镜像");
+    } else {
+        nlog(@"没找到自己的镜像（异常）");
+    }
+
+    uintptr_t base = 0;
     for (uint32_t i = 0; i < cnt; i++) {
         const char *nm = _dyld_get_image_name(i);
         if (!nm) continue;
         NSString *s = @(nm);
         if ([s hasSuffix:@"/Player"] && ![s containsString:@"/Frameworks/"]) {
-            return (uintptr_t)_dyld_get_image_vmaddr_slide(i);
+            base = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
+            nlog(@"主镜像 Player slide=0x%llx  %@", (unsigned long long)base, s);
+            break;
         }
     }
-    return cnt ? (uintptr_t)_dyld_get_image_vmaddr_slide(0) : 0;
+    gMainSlide = base;
+    nlog(@"崩溃帧换算：文件内 VA = 帧地址 - 0x%llx", (unsigned long long)base);
+}
+
+#pragma mark - 崩溃现场回显
+
+static void echo_crash(void) {
+    if (!gCrashPath[0]) return;
+    NSString *p = @(gCrashPath);
+    if (![[NSFileManager defaultManager] fileExistsAtPath:p]) {
+        nlog(@"无历史崩溃记录");
+        return;
+    }
+    NSString *txt = [NSString stringWithContentsOfFile:p
+                                              encoding:NSUTF8StringEncoding
+                                                 error:NULL];
+    nlog(@"--------- 上次崩溃现场 ---------\n%@--------- 现场结束 ---------",
+         txt.length ? txt : @"(读不出，可能不是 UTF8)\n");
+    NSString *bak = [p stringByAppendingString:@".old"];
+    [[NSFileManager defaultManager] removeItemAtPath:bak error:NULL];
+    [[NSFileManager defaultManager] moveItemAtPath:p toPath:bak error:NULL];
+}
+
+#pragma mark - 补丁点
+
+#define PATCH_VA   0x1001d3458ULL
+#define PATCH_WANT 0x54001D80u
+#define PATCH_NEW  0xD503201Fu
+
+static uint32_t *patch_slot(void) {
+    if (!gMainSlide) return NULL;
+    return (uint32_t *)(gMainSlide + PATCH_VA);
+}
+
+static void probe_patch(void) {
+    uint32_t *p = patch_slot();
+    if (!p) {
+        nlog(@"x 找不到主镜像，无法读取补丁点");
+        return;
+    }
+    uint32_t cur = *p;
+    if (cur == PATCH_NEW) {
+        nlog(@"? 0x%llx = 0xd503201f  → 静态补丁已写进二进制");
+        nlog(@"  说明你装的是 build_ipa.py 重打包的 IPA，运行时开关对它无效");
+        nlog(@"  v16「关补丁还崩」的对照因此不成立，补丁仍是嫌疑人");
+    } else if (cur == PATCH_WANT) {
+        nlog(@"? 0x%llx = 0x54001d80  → 原始 b.eq，二进制没被动过");
+        nlog(@"  说明是 TrollFools 注入原包，补丁确实来自运行时");
+    } else {
+        nlog(@"? 0x%llx = 0x%08x  → 既非原始也非 nop（第三方改过？）", PATCH_VA, cur);
+    }
 }
 
 static void patch_need_ad(void) {
-    uintptr_t base = find_main_base();
-    if (!base) {
-        nlog(@"x 找不到主镜像基址，跳过运行时 patch");
-        return;
-    }
+    uint32_t *p = patch_slot();
+    if (!p) return;
 
-    uint32_t *p = (uint32_t *)(base + PATCH_VA);
     uint32_t cur = *p;
-
     if (cur == PATCH_NEW) {
-        nlog(@"+ 0x%llx 已是 nop（静态补丁已生效）", PATCH_VA);
+        nlog(@"+ 已是 nop，无需再打");
         return;
     }
     if (cur != PATCH_WANT) {
-        nlog(@"x 0x%llx 实际 0x%08x，不是预期的 b.eq，跳过", PATCH_VA, cur);
+        nlog(@"x 实际 0x%08x，不是预期的 b.eq，跳过", cur);
         return;
     }
 
@@ -228,7 +383,7 @@ static BOOL method_owned_by(Class cls, SEL sel) {
 static void swizzle_own(Class cls, SEL sel, IMP newImp, IMP *origOut, const char *note) {
     if (!cls) { nlog(@"x 类不存在: %s", note); return; }
     if (!method_owned_by(cls, sel)) {
-        nlog(@"- %@ 未自定义 %@（继承自父类，跳过以免污染）",
+        nlog(@"- %@ 未自定义 %@（继承自父类，跳过）",
              NSStringFromClass(cls), NSStringFromSelector(sel));
         return;
     }
@@ -251,6 +406,111 @@ static Class find_class(const char *needle) {
     return found;
 }
 
+#pragma mark - 面包屑（只读探针）
+
+#define ENT_MAX 512
+
+typedef struct {
+    Class cls;
+    SEL   sel;
+    IMP   orig;
+    IMP   hook;
+} Ent;
+
+static Ent gEnt[ENT_MAX];
+static int gEntN = 0;
+
+static IMP resolve_orig(Class c, SEL sel, IMP hook) {
+    for (Class k = c; k; k = class_getSuperclass(k)) {
+        for (int i = 0; i < gEntN; i++) {
+            if (gEnt[i].cls != k || gEnt[i].sel != sel) continue;
+            Method m = class_getInstanceMethod(k, sel);
+            if (m && method_getImplementation(m) == hook) return gEnt[i].orig;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static int hook_one(Class cls, SEL sel, IMP hook) {
+    if (gEntN >= ENT_MAX) return 0;
+    for (int i = 0; i < gEntN; i++) {
+        if (gEnt[i].cls == cls && gEnt[i].sel == sel) return 0;  // 已挂，别重复
+    }
+    if (!method_owned_by(cls, sel)) return 0;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return 0;
+    IMP orig = method_getImplementation(m);
+    if (orig == hook) return 0;
+
+    gEnt[gEntN].cls  = cls;
+    gEnt[gEntN].sel  = sel;
+    gEnt[gEntN].orig = orig;
+    gEnt[gEntN].hook = hook;
+    gEntN++;
+
+    method_setImplementation(m, hook);
+    return 1;
+}
+
+static void crumb_trace(id self, const char *phase) {
+    const char *nm = class_getName(object_getClass(self));
+    if (!nm) return;
+    char tag[192];
+    snprintf(tag, sizeof(tag), "%s.%s", nm, phase);
+    step_write(tag);
+    nlog(@">> %s", tag);
+}
+
+static void crumb_didLoad(id self, SEL _cmd) {
+    IMP o = resolve_orig(object_getClass(self), _cmd, (IMP)crumb_didLoad);
+    crumb_trace(self, "load");
+    if (o) ((void (*)(id, SEL))o)(self, _cmd);
+}
+
+static void crumb_willAppear(id self, SEL _cmd, BOOL animated) {
+    IMP o = resolve_orig(object_getClass(self), _cmd, (IMP)crumb_willAppear);
+    crumb_trace(self, "willAppear");
+    if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
+}
+
+static void crumb_didAppear(id self, SEL _cmd, BOOL animated) {
+    IMP o = resolve_orig(object_getClass(self), _cmd, (IMP)crumb_didAppear);
+    crumb_trace(self, "didAppear");
+    if (o) ((void (*)(id, SEL, BOOL))o)(self, _cmd, animated);
+}
+
+static BOOL name_like(const char *nm) {
+    if (!nm) return NO;
+    return strstr(nm, "Player") || strstr(nm, "WindMill") ||
+           strstr(nm, "Poster") || strstr(nm, "Bazy") ||
+           strstr(nm, "IBox")   || strstr(nm, "iBox");
+}
+
+static int install_crumbs(void) {
+    unsigned int n = 0;
+    Class *all = objc_copyClassList(&n);
+    int cnt = 0;
+    for (unsigned int i = 0; i < n; i++) {
+        Class c = all[i];
+        if (!name_like(class_getName(c))) continue;
+        if (![c isSubclassOfClass:[UIViewController class]]) continue;
+        cnt += hook_one(c, @selector(viewDidLoad),      (IMP)crumb_didLoad);
+        cnt += hook_one(c, @selector(viewWillAppear:),  (IMP)crumb_willAppear);
+        cnt += hook_one(c, @selector(viewDidAppear:),   (IMP)crumb_didAppear);
+    }
+    if (all) free(all);
+    return cnt;
+}
+
+static void dump_crumb_scope(void) {
+    for (int i = 0; i < gEntN; i++) {
+        if (gEnt[i].sel == @selector(viewDidAppear:)) {
+            nlog(@"  探针: %s", class_getName(gEnt[i].cls));
+        }
+    }
+}
+
 #pragma mark - 开屏
 
 static IMP g_splash_appear = NULL;
@@ -269,6 +529,7 @@ static void hook_splash_appear(id self, SEL _cmd, BOOL animated) {
         if ([s respondsToSelector:closeSel]) {
             ((void (*)(id, SEL))objc_msgSend)(s, closeSel);
             nlog(@"   已调用 splashAdDidClose");
+            step_write("splashClosed");
         }
     });
 }
@@ -282,29 +543,39 @@ static void noad_init(void) {
         install_crash_handler();
 
         nlog(@"===== NoAd %@ loaded =====", NOAD_VER);
+        report_images();
+        echo_crash();
+        start_beat();
         step_report();
+        probe_patch();
 
-        // 补丁开关：默认关闭，便于判定它是不是闪退原因
-        BOOL enablePatch = NO;
-        NSString *flag = nil;
-        if (gStepPath[0]) {
-            flag = [@(gStepPath) stringByDeletingLastPathComponent];
-            flag = [flag stringByAppendingPathComponent:@"noad_patch"];
-            enablePatch = [[NSFileManager defaultManager] fileExistsAtPath:flag];
-        }
-        if (enablePatch) {
-            nlog(@"补丁开关：已开启");
-            patch_need_ad();
+        BOOL bare = flag_exists("noad_bare");
+        BOOL noPatch = flag_exists("noad_nopatch");
+
+        if (bare) {
+            nlog(@"BARE 模式：不装任何 swizzle，只留崩溃记录");
+            nlog(@"  如果这个模式下进详情页仍然闪退 → 崩溃与本 dylib 无关");
+            nlog(@"  那么嫌疑人只剩：重打包 IPA 的资源缺失、或旧 dylib 仍在");
+            step_write("bare");
         } else {
-            nlog(@"补丁开关：未开启（本次不打 needAd，用于判定闪退原因）");
-            nlog(@"  需要启用时，在 Documents 下新建空文件 noad_patch 后重启");
-        }
-        step_write("patched");
+            if (noPatch) {
+                nlog(@"补丁开关：noad_nopatch 存在，本次不打补丁");
+            } else {
+                nlog(@"补丁开关：默认开启");
+                patch_need_ad();
+            }
+            step_write("patched");
 
-        Class splash = NSClassFromString(@"Player.SplashViewController");
-        if (!splash) splash = find_class("SplashViewController");
-        swizzle_own(splash, @selector(viewDidAppear:), (IMP)hook_splash_appear,
-                    &g_splash_appear, "splash");
+            Class splash = NSClassFromString(@"Player.SplashViewController");
+            if (!splash) splash = find_class("SplashViewController");
+            swizzle_own(splash, @selector(viewDidAppear:), (IMP)hook_splash_appear,
+                        &g_splash_appear, "splash");
+
+            int c = install_crumbs();
+            nlog(@"+ 面包屑 %d 个方法（%d 个 viewDidAppear 探针）", c, (c / 3) + ((c % 3) ? 1 : 0));
+            dump_crumb_scope();
+            step_write("hooked");
+        }
 
         nlog(@"===== NoAd %@ ready =====", NOAD_VER);
         step_write("ready");
