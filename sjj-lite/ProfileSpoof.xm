@@ -289,7 +289,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 
 - (void)configWithContext:(id)ctx {
     %orig;
-    if (PSProfileActive()) PSAttachProfileWatermark(self);
+    if (PSProfileActive()) PSAttachProfileWatermark((UIView *)self);
 }
 
 %end
@@ -300,7 +300,8 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
     %orig;
     if (!PSProfileActive()) return;
     id user = PSValue(self, @"user");
-    if (PSIsTargetUser(user)) PSAttachProfileWatermark(self.view);
+    UIView *hostView = PSValue(self, @"view");
+    if (PSIsTargetUser(user)) PSAttachProfileWatermark(hostView);
 }
 
 %end
