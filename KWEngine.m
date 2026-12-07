@@ -459,6 +459,23 @@ static BOOL KWSeenRecently(NSString *key) {
     }
 }
 
+// 同一会话 + 同一规则 1 秒内只发一次，兜底防重
+static BOOL KWJustReplied(NSString *key, BOOL mark) {
+    static NSMutableDictionary<NSString *, NSNumber *> *d = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    @synchronized (d) {
+        for (NSString *k in [d allKeys]) {
+            if (now - [d[k] doubleValue] > 1.0) [d removeObjectForKey:k];
+        }
+        if (d[key]) return YES;
+        if (mark) d[key] = @(now);
+        return NO;
+    }
+}
+
 #pragma mark - 引擎
 
 @implementation KWEngine
@@ -572,8 +589,14 @@ static BOOL KWSeenRecently(NSString *key) {
 
     // ---- 去重：preAdd 与 AddMsg 会对同一条消息各回调一次（相隔毫秒）
     // 键只用「发送人 + 内容」，因为两个 hook 里拿到的会话字段可能不一致
+    // 群消息带 "wxid:\n" 前缀，先剥掉再算去重键，否则 preAdd 与 AddMsg 两处的正文
+    // 形态不同，会绕过 4 秒去重、一条消息回两次
+    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
+
+    // ---- 去重：preAdd 与 AddMsg 会对同一条消息各回调一次（相隔毫秒）
+    // 键只用「发送人 + 正文」，因为两个 hook 里拿到的会话字段可能不一致
     NSString *dedupe = [NSString stringWithFormat:@"%@|%lu",
-                        sender ?: @"", (unsigned long)rawContent.hash];
+                        sender ?: @"", (unsigned long)body.hash];
     if (KWSeenRecently(dedupe)) return;
 
     // ---- 时间窗
@@ -585,8 +608,6 @@ static BOOL KWSeenRecently(NSString *key) {
             return;
         }
     }
-
-    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
 
     KWDiagLog(@"收到 chat=%@ from=%@ self=%d group=%d type=%@ len=%lu",
               chatId, sender ?: @"?", isSelf, isGroup,
@@ -740,9 +761,15 @@ static BOOL KWSeenRecently(NSString *key) {
             if (nick.length) text = [NSString stringWithFormat:@"@%@\u2005%@", nick, text];
         }
 
+        // 兜底：同一会话同一规则 1 秒内不重复发
+        NSString *guardKey = [NSString stringWithFormat:@"%@|%@", chatId, r.ruleId];
+        if (KWJustReplied(guardKey, YES)) {
+            KWDiagLog(@"跳过：1 秒内已用同一规则对同一会话回过");
+            continue;
+        }
+
         [store setLastHit:[[NSDate date] timeIntervalSince1970] for:cool];
         if (r.oncePerUser) [store markRepliedOnce:once];
-
         NSString *target = chatId;
         double delay = r.delaySeconds;
         __block NSString *sendText = text;
