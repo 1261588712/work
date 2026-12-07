@@ -67,6 +67,12 @@ extern NSString *const kPSGiftNotifyRecorded;    // PSGiftRecorded
 
 #pragma mark - 工具
 
+// .xm（Logos→Objective-C++）与 .m（Objective-C）混编时，
+// 这些 C 函数必须用 extern "C" 声明，否则 C++ mangling 会导致链接符号不匹配。
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 BOOL PSPrefBool(NSString *key, BOOL fallback);
 NSInteger PSPrefInt(NSString *key, NSInteger fallback);
 void PSPrefSetBool(NSString *key, BOOL v);
@@ -106,5 +112,9 @@ BOOL PSGiftComboEnabled(void);
 
 /// 在沙盒里写一行日志（/var/mobile/Library/Preferences/sjj-lite.log）
 void PSLog(NSString *fmt, ...);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
 
 NS_ASSUME_NONNULL_END
