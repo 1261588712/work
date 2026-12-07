@@ -24,7 +24,7 @@
         _excludeNames  = @[];
         _adminMode       = KWAdminAny;
         _adminReplyText  = @"";
-        _allowSelf     = NO;
+        _allowSelf     = YES;   // 1.4.0 起默认也响应自己发的消息
         _timeMode      = 0;
         _hour1         = 8;
         _min1          = 0;
@@ -56,6 +56,7 @@
     if (d[@"adminMode"])     r.adminMode     = [d[@"adminMode"] integerValue];
     if (d[@"adminReplyText"]) r.adminReplyText = [d[@"adminReplyText"] description];
     if (d[@"allowSelf"])     r.allowSelf     = [d[@"allowSelf"] boolValue];
+    else                     r.allowSelf     = YES;   // 旧数据缺字段时按新默认
     if (d[@"timeMode"])      r.timeMode      = [d[@"timeMode"] integerValue];
     if (d[@"hour1"])         r.hour1         = [d[@"hour1"] integerValue];
     if (d[@"min1"])          r.min1          = [d[@"min1"] integerValue];

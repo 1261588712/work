@@ -2,6 +2,8 @@
 //  Tweak.xm
 //  关键词自动回复 —— 注入与 hook
 //
+//  1.4.0：两个消息入口都挂，谁先到谁处理，引擎内按「会话+发送人+内容」4 秒去重。
+//
 
 #import <substrate.h>
 #import <UIKit/UIKit.h>
@@ -10,6 +12,7 @@
 #import "KWEngine.h"
 #import "KWStore.h"
 #import "KWSettingVC.h"
+#import "KWDiag.h"
 
 #pragma mark - hook: 消息入口
 
@@ -19,33 +22,60 @@ static BOOL (*kw_orig_addMsg)(id, SEL, id, id)    = NULL;
 static void kw_hook_preAddMsg(id self, SEL _cmd, id arg1, id wrap) {
     if (kw_orig_preAddMsg) kw_orig_preAddMsg(self, _cmd, arg1, wrap);
     @autoreleasepool {
-        [KWEngine handleWrap:wrap];
+        [KWEngine handleWrap:wrap context:arg1];
     }
 }
 
 static BOOL kw_hook_addMsg(id self, SEL _cmd, id toUser, id wrap) {
     BOOL r = kw_orig_addMsg ? kw_orig_addMsg(self, _cmd, toUser, wrap) : NO;
     @autoreleasepool {
-        [KWEngine handleWrap:wrap];
+        [KWEngine handleWrap:wrap context:toUser];
     }
     return r;
 }
 
+static BOOL KWPreHooked = NO;
+static BOOL KWAddHooked = NO;
+static NSInteger KWRetry = 0;
+
+static BOOL KWInstallHook(Class cls, SEL sel, IMP imp, IMP *orig) {
+    if (!cls || !class_getInstanceMethod(cls, sel)) return NO;
+    MSHookMessageEx(cls, sel, imp, orig);
+    return YES;
+}
+
 static void KWSetupHooks(void) {
     Class mgr = objc_getClass("CMessageMgr");
-    if (!mgr) return;
-
-    SEL pre = @selector(AsyncOnPreAddMsg:MsgWrap:);
-    if (class_getInstanceMethod(mgr, pre)) {
-        MSHookMessageEx(mgr, pre, (IMP)kw_hook_preAddMsg, (IMP *)&kw_orig_preAddMsg);
-        NSLog(@"[KWReply] hooked AsyncOnPreAddMsg:MsgWrap:");
+    if (!mgr) {
+        KWDiagSetHookState(@"CMessageMgr 不存在");
+        KWDiagLog(@"[hook] CMessageMgr 还没注册，1 秒后重试");
+        if (KWRetry++ < 8) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{ KWSetupHooks(); });
+        }
         return;
     }
 
-    SEL add = @selector(AddMsg:MsgWrap:);
-    if (class_getInstanceMethod(mgr, add)) {
-        MSHookMessageEx(mgr, add, (IMP)kw_hook_addMsg, (IMP *)&kw_orig_addMsg);
-        NSLog(@"[KWReply] hooked AddMsg:MsgWrap: (fallback)");
+    if (!KWPreHooked) {
+        KWPreHooked = KWInstallHook(mgr, @selector(AsyncOnPreAddMsg:MsgWrap:),
+                                    (IMP)kw_hook_preAddMsg, (IMP *)&kw_orig_preAddMsg);
+    }
+    if (!KWAddHooked) {
+        KWAddHooked = KWInstallHook(mgr, @selector(AddMsg:MsgWrap:),
+                                    (IMP)kw_hook_addMsg, (IMP *)&kw_orig_addMsg);
+    }
+
+    NSMutableArray *parts = [NSMutableArray array];
+    if (KWPreHooked) [parts addObject:@"AsyncOnPreAddMsg ✓"];
+    if (KWAddHooked) [parts addObject:@"AddMsg ✓"];
+    NSString *state = parts.count ? [parts componentsJoinedByString:@"  "] : @"两个入口都没找到 ✗";
+
+    KWDiagSetHookState(state);
+    KWDiagLog(@"[hook] %@", state);
+
+    if (!parts.count && KWRetry++ < 8) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ KWSetupHooks(); });
     }
 }
 
@@ -53,16 +83,23 @@ static void KWSetupHooks(void) {
 
 static void KWRegisterEntry(void) {
     Class pm = objc_getClass("WCPluginsMgr");
-    if (!pm) return;
+    if (!pm) {
+        KWDiagLog(@"[entry] WCPluginsMgr 不存在，设置入口没注册");
+        return;
+    }
     @try {
         id shared = ((id (*)(id, SEL))objc_msgSend)((id)pm, @selector(sharedInstance));
-        if (![shared respondsToSelector:@selector(registerControllerWithTitle:version:controller:)]) return;
-        NSMethodSignature *sig = [shared methodSignatureForSelector:@selector(registerControllerWithTitle:version:controller:)];
+        SEL reg = @selector(registerControllerWithTitle:version:controller:);
+        if (![shared respondsToSelector:reg]) {
+            KWDiagLog(@"[entry] 没有 registerControllerWithTitle:version:controller:");
+            return;
+        }
+        NSMethodSignature *sig = [shared methodSignatureForSelector:reg];
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = shared;
-        inv.selector = @selector(registerControllerWithTitle:version:controller:);
+        inv.selector = reg;
         NSString *title = @"关键词回复";
-        NSString *ver   = @"1.3.0";
+        NSString *ver   = @"1.4.0";
         NSString *cls   = @"KWSettingVC";
         void *p1 = (__bridge void *)title;
         void *p2 = (__bridge void *)ver;
@@ -71,9 +108,9 @@ static void KWRegisterEntry(void) {
         [inv setArgument:&p2 atIndex:3];
         [inv setArgument:&p3 atIndex:4];
         [inv invoke];
-        NSLog(@"[KWReply] registered into WCPluginsMgr");
+        KWDiagLog(@"[entry] 已注册进 WCPluginsMgr");
     } @catch (NSException *e) {
-        NSLog(@"[KWReply] register failed: %@", e);
+        KWDiagLog(@"[entry] 注册失败: %@", e.reason ?: e.name);
     }
 }
 

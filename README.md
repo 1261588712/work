@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.3.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.4.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.3.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.4.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -41,7 +41,7 @@ killall -9 WeChat
 {
   global = {
     enable        = 1;      // 总开关
-    timeoutEnable = 0;      // 1 = 关掉 60 秒时间窗
+    timeoutEnable = 0;      // 1 = 不限时间（默认只回 5 分钟内的）
     hitAll        = 0;      // 1 = 命中全部规则都回，0 = 只回第一条
   };
   rules = (
@@ -58,7 +58,7 @@ killall -9 WeChat
       excludeUsers  = ();
       adminMode       = 0;                // 0 不限 / 1 仅群主 / 2 群主 + 管理员
       adminReplyText  = "";               // 管理员命中时的专属话术，空则用 replyText
-      allowSelf     = 0;                  // 允许自己发的消息触发
+      allowSelf     = 1;                  // 允许自己发的消息触发（1.4.0 起默认 1）
       timeMode      = 0;                  // 1 = 限时段
       hour1 = 8; min1 = 0; hour2 = 23; min2 = 59;
       delaySeconds  = 0;                  // 延时回复
@@ -122,6 +122,25 @@ killall -9 WeChat
 界面上对应"群管理员"这一节：`群内身份` + `管理员专属回复`。
 
 
+### 1.4.0 修「规则建好了但不回」
+
+1.3.0 装完如果没手动打开顶部的「启用关键词回复」，引擎第一行就 return 了 —— 而那个开关默认是关的。
+这一版把默认值翻了过来（没设置过 = 开），另外顺手修了几个同样会导致彻底静默的点：
+
+| 问题 | 1.3.0 | 1.4.0 |
+|---|---|---|
+| 全局开关 | 默认关，规则再多也不回 | 默认开 |
+| 自己发的消息 | `allowSelf` 默认 0，自己测永远不回 | 默认 1，旧规则自动迁移 |
+| 会话 id | 按收发方向猜 `toUsr`/`fromUsr` | 优先 `GetChatName`，并把 4 个候选字段都拿去比对 |
+| 消息时间 | 超过 60 秒直接丢，无提示 | 放宽到 300 秒，丢的时候写日志 |
+| hook | 只挂 `AsyncOnPreAddMsg`，找不到就退到 `AddMsg` | 两个都挂 + 去重 |
+| 取字段 | `@try` 失败就静默 return | 统一 `respondsToSelector`，失败写日志 |
+| 群资料读不到 | 身份过滤直接判成「不是管理员」，永远不回 | 放行 + 日志提示 |
+
+同时加了 **诊断与自检**（设置页第一屏最后一行）：上半部分列环境（钩子是否装上、本机 wxid、
+全局开关、每条规则的会话 id 能不能在联系人里查到、群主是谁、管理员几人），
+下半部分是实时事件流 —— 每条消息被哪条规则、因为什么原因跳过，一行一条。出问题先看这里。
+
 ### 1.3.0 修复规则保存不住
 
 1.2.0 及以前把配置直接 `writeToFile:` 到 `/var/mobile/Library/Preferences/com.yg.kwreply.plist`。
@@ -148,21 +167,22 @@ killall -9 WeChat
 
 ## 实现要点
 
-**hook 点**：`CMessageMgr -AsyncOnPreAddMsg:MsgWrap:`（消息入库前，与原包同一位置）。
-找不到这个方法时退到 `-AddMsg:MsgWrap:`。
+**hook 点**：`CMessageMgr -AsyncOnPreAddMsg:MsgWrap:` 与 `-AddMsg:MsgWrap:` 同时挂，
+哪个先到就在哪个里处理，引擎按「会话 + 发送人 + 内容」4 秒去重，不会一条消息回两次。
 
 **发送**：构造 `CMessageWrap`，type=1、status=4、`m_uiCreateTime` 填当前时间，然后 `[CMessageMgr AddMsg:toUser MsgWrap:wrap]`。这是与原包一致的路径，微信自己负责入库和投递。
 
 **防自触发**：刚发出去的文本记 5 秒，这期间同一文本不再参与匹配。`allowSelf=1` 也不会打转。
 
-**时间窗**：默认只回 60 秒内的消息。注意原包界面写的是"5 分钟"，反汇编里是 `add w8, w19, #0x3c`，也就是 60 秒 —— 这里按代码实际行为实现，文案也改成 60 秒。
+**时间窗**：默认只回 5 分钟内收到的消息（1.4.0 从 60 秒放宽到 300 秒，减少推送延迟导致的漏回），
+可以在全局设置里关掉。被这条挡掉时诊断日志里会写明「消息已过 N 秒」。
 
 ## 与原包（PKC 0.9-8）的差别
 
 | | PKC | KWReply |
 |---|---|---|
 | 依赖 | 自己的 75 个类、混淆名、加密配置 | 无，全部重写 |
-| 时间窗 | 60 秒（文案写 5 分钟） | 60 秒，文案一致 |
+| 时间窗 | 60 秒（文案写 5 分钟） | 300 秒，可关 |
 | 规则存储 | `pkcConfig[@"PKCAutoTextData"]` | 独立 plist |
 | 敏感词拦截 | 内置身份证/手机号/轰炸黑名单 | 无（那是作者自己的限制） |
 | 配置导出 | 有 | 无 |
@@ -185,7 +205,8 @@ killall -9 WeChat
 KWRule.h/m        规则模型 + 序列化
 KWStore.h/m       plist 读写、冷却与一次性状态
 KWEngine.h/m      匹配、变量替换、发送
-KWSettingVC.h/m   列表 + 编辑界面
+KWSettingVC.h/m   列表 + 编辑界面 + 诊断页
+KWDiag.h/m        进程内诊断日志（环形缓冲）
 Tweak.xm          hook 与入口注册
 Makefile / control / KWReply.plist
 ```

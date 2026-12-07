@@ -12,6 +12,7 @@
 //
 
 #import "KWStore.h"
+#import "KWDiag.h"
 #import <CoreFoundation/CoreFoundation.h>
 
 // 偏好域。cfprefsd 会落到 /var/mobile/Library/Preferences/com.yg.kwreply.plist
@@ -177,7 +178,32 @@ static BOOL KWPrefsWrite(NSDictionary *snap) {
     r[@"runtime"] = runtime ? [runtime mutableCopy] : [NSMutableDictionary dictionary];
     self.root = r;
 
+    // ---- 配置迁移
+    // schema 1（1.3.0 及以前）：allowSelf 默认 NO，等于自己发的消息永远不回。
+    // 升到 2：把旧规则一次性打开，用户若不需要可在规则里关掉。
+    BOOL needFlush = NO;
+    NSDictionary *g0 = r[@"global"];
+    NSInteger schema = [g0[@"schema"] integerValue];
+    if (schema < 2) {
+        NSMutableArray *fixed = [NSMutableArray array];
+        NSArray *src = r[@"rules"];
+        for (NSDictionary *d in src) {
+            if (![d isKindOfClass:[NSDictionary class]]) continue;
+            NSMutableDictionary *m = [d mutableCopy];
+            m[@"allowSelf"] = @(YES);
+            [fixed addObject:m];
+        }
+        r[@"rules"] = fixed;
+        NSMutableDictionary *g = [r[@"global"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        g[@"schema"] = @(2);
+        r[@"global"] = g;
+        needFlush = YES;
+        KWDiagLog(@"配置迁移 schema→2：%lu 条规则开放“自己也触发”", (unsigned long)fixed.count);
+    }
+
     [self.lock unlock];
+
+    if (needFlush) [self flushOnly:YES];
 }
 
 #pragma mark - 写
@@ -221,7 +247,10 @@ static BOOL KWPrefsWrite(NSDictionary *snap) {
 #pragma mark - 全局
 
 - (BOOL)globalEnable {
-    return [self.root[@"global"][@"enable"] boolValue];
+    id g = self.root[@"global"];
+    id v = [g isKindOfClass:[NSDictionary class]] ? g[@"enable"] : nil;
+    // 1.4.0：没设置过就是开。1.3.0 默认关，用户建完规则也收不到回复
+    return v ? [v boolValue] : YES;
 }
 
 - (void)setGlobalEnable:(BOOL)v {

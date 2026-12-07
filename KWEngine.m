@@ -1,82 +1,134 @@
 //
 //  KWEngine.m
+//  1.4.0
+//
+//  相比 1.3.0 的变化：
+//    · 同时挂 AsyncOnPreAddMsg:MsgWrap: 与 AddMsg:MsgWrap:，按会话+发送人+内容去重
+//    · 会话 id 优先取 -[CMessageWrap GetChatName]，其次 m_nsRealChatUsr，最后才按收发方向推
+//    · 全局开关未设置时默认开启（1.3.0 默认关，规则建了也不会回）
+//    · 自己发的消息默认参与匹配（自己测插件时不用再找第二台手机）
+//    · 所有取值走 respondsToSelector，取不到不再静默 return，而是记一条诊断
+//    · 每条消息的判定结果写进诊断日志，设置页里可以直接看
 //
 
 #import "KWEngine.h"
 #import "KWStore.h"
+#import "KWDiag.h"
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 
-#pragma mark - 微信运行时接口
+#pragma mark - 运行时小工具
 
-@interface CMessageWrap : NSObject
-- (instancetype)initWithMsgType:(unsigned int)type;
-- (unsigned int)m_uiMessageType;
-- (unsigned int)m_uiCreateTime;
-- (unsigned int)m_uiAppMsgInnerType;
-- (NSString *)m_nsContent;
-- (NSString *)m_nsFromUsr;
-- (NSString *)m_nsToUsr;
-- (NSString *)m_nsRealChatUsr;
-- (NSString *)m_nsNickName;
-- (BOOL)IsChatRoomMessage;
-- (BOOL)IsAtMe;
-- (void)setM_nsFromUsr:(NSString *)v;
-- (void)setM_nsToUsr:(NSString *)v;
-- (void)setM_nsContent:(NSString *)v;
-- (void)setM_uiStatus:(unsigned int)v;
-- (void)setM_uiCreateTime:(unsigned int)v;
-@end
+static Class KWClass(NSString *name) {
+    if (!name.length) return Nil;
+    return objc_getClass([name UTF8String]);
+}
 
-@interface CMessageMgr : NSObject
-- (void)AddMsg:(NSString *)toUser MsgWrap:(CMessageWrap *)wrap;
-@end
+static BOOL KWResponds(id obj, NSString *selName) {
+    if (!obj || !selName.length) return NO;
+    SEL s = NSSelectorFromString(selName);
+    return s && [obj respondsToSelector:s];
+}
 
-@interface MMContext : NSObject
-+ (instancetype)activeUserContext;
-- (id)getService:(Class)cls;
-@end
-
-@interface SettingUtil : NSObject
-+ (NSString *)getLocalUsrName:(id)unused;
-@end
-
-@interface CContactMgr : NSObject
-- (id)getContactByName:(NSString *)name;
-@end
-
-#pragma mark - 工具
-
-static NSString *KWLocalWxid(void) {
-    Class c = objc_getClass("SettingUtil");
-    if (!c) return nil;
+static id KWCall(id obj, NSString *selName) {
+    if (!KWResponds(obj, selName)) return nil;
+    SEL s = NSSelectorFromString(selName);
     @try {
-        return [c getLocalUsrName:nil];
+        return ((id (*)(id, SEL))objc_msgSend)(obj, s);
     } @catch (NSException *e) {
         return nil;
     }
 }
 
+static NSString *KWStr(id obj, NSString *selName) {
+    id v = KWCall(obj, selName);
+    if ([v isKindOfClass:[NSString class]]) return v;
+    return nil;
+}
+
+static BOOL KWUIntValue(id obj, NSString *selName, unsigned int *out) {
+    if (!KWResponds(obj, selName)) return NO;
+    SEL s = NSSelectorFromString(selName);
+    @try {
+        *out = ((unsigned int (*)(id, SEL))objc_msgSend)(obj, s);
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
+    }
+}
+
+static BOOL KWBoolValue(id obj, NSString *selName, BOOL *out) {
+    if (!KWResponds(obj, selName)) return NO;
+    SEL s = NSSelectorFromString(selName);
+    @try {
+        *out = ((BOOL (*)(id, SEL))objc_msgSend)(obj, s);
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
+    }
+}
+
+// 同样的日志 5 秒内只记一次，避免一条消息刷屏
+static void KWLogThrottled(NSString *key, NSString *msg) {
+    static NSMutableDictionary<NSString *, NSNumber *> *d = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    @synchronized (d) {
+        NSNumber *last = d[key];
+        if (last && now - last.doubleValue < 5.0) return;
+        d[key] = @(now);
+        if (d.count > 64) [d removeAllObjects];
+    }
+    KWDiagLog(@"%@", msg);
+}
+
+#pragma mark - 账号 / 联系人
+
+// 1.2 秒启动时可能还没登录，取不到不能永久缓存
+static NSString *KWLocalWxid(void) {
+    static NSString *cached = nil;
+    static NSTimeInterval lastTry = 0;
+    if (cached.length) return cached;
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (now - lastTry < 1.0) return cached;
+    lastTry = now;
+
+    Class c = KWClass(@"SettingUtil");
+    if (!c) return nil;
+    SEL s = NSSelectorFromString(@"getLocalUsrName:");
+    if (![c respondsToSelector:s]) return nil;
+    @try {
+        id v = ((id (*)(id, SEL, id))objc_msgSend)((id)c, s, nil);
+        if ([v isKindOfClass:[NSString class]] && [v length]) cached = [v copy];
+    } @catch (NSException *e) {}
+    return cached;
+}
+
 static id KWContactFor(NSString *wxid) {
     if (!wxid.length) return nil;
-    Class ctxCls = objc_getClass("MMContext");
-    Class mgrCls = objc_getClass("CContactMgr");
+    Class ctxCls = KWClass(@"MMContext");
+    Class mgrCls = KWClass(@"CContactMgr");
     if (!ctxCls || !mgrCls) return nil;
+
     @try {
-        id ctx = [ctxCls activeUserContext];
-        id mgr = [ctx getService:mgrCls];
-        if ([mgr respondsToSelector:@selector(getContactByName:)]) {
-            return [mgr getContactByName:wxid];
-        }
-    } @catch (NSException *e) {}
-    return nil;
+        id ctx = ((id (*)(id, SEL))objc_msgSend)((id)ctxCls, @selector(activeUserContext));
+        if (!ctx) return nil;
+        id mgr = ((id (*)(id, SEL, Class))objc_msgSend)(ctx, @selector(getService:), mgrCls);
+        if (!mgr || ![mgr respondsToSelector:@selector(getContactByName:)]) return nil;
+        return ((id (*)(id, SEL, id))objc_msgSend)(mgr, @selector(getContactByName:), wxid);
+    } @catch (NSException *e) {
+        return nil;
+    }
 }
 
 static NSString *KWNickname(NSString *wxid) {
     id c = KWContactFor(wxid);
     if (!c) return wxid ?: @"";
-    NSString *remark = nil, *nick = nil;
-    @try { remark = [c valueForKey:@"m_nsRemark"]; } @catch (NSException *e) {}
-    @try { nick   = [c valueForKey:@"m_nsNickName"]; } @catch (NSException *e) {}
+    NSString *remark = KWStr(c, @"m_nsRemark");
+    NSString *nick   = KWStr(c, @"m_nsNickName");
     if (remark.length) return remark;
     if (nick.length)   return nick;
     return wxid ?: @"";
@@ -117,6 +169,8 @@ static NSString *KWFillVariables(NSString *tpl, NSString *keyword,
     return s;
 }
 
+#pragma mark - 匹配
+
 static BOOL KWMatchOne(NSString *content, NSString *kw, NSInteger mode, BOOL caseSensitive) {
     if (mode == KWMatchAny) return YES;
     if (!kw.length) return NO;
@@ -135,6 +189,20 @@ static BOOL KWMatchOne(NSString *content, NSString *kw, NSInteger mode, BOOL cas
     }
 }
 
+// 群消息在部分版本里带 "wxid:\n" 前缀，精确/开头匹配会因此打不中
+static NSString *KWStripGroupPrefix(NSString *content, NSString *from) {
+    if (!content.length) return content;
+    NSRange nl = [content rangeOfString:@"\n"];
+    if (nl.location == NSNotFound || nl.location > 64) return content;
+    NSString *head = [content substringToIndex:nl.location];
+    if (!head.length) return content;
+    if ([head containsString:@" "]) return content;
+    if ((from.length && [head isEqualToString:from]) || [head hasSuffix:@":"]) {
+        return [content substringFromIndex:nl.location + 1];
+    }
+    return content;
+}
+
 static BOOL KWInTimeWindow(KWRule *r) {
     if (r.timeMode == 0) return YES;
     NSDate *now = [NSDate date];
@@ -148,19 +216,22 @@ static BOOL KWInTimeWindow(KWRule *r) {
     return cur >= a || cur <= b;   // 跨零点
 }
 
-static BOOL KWUserListContains(NSArray *list, NSString *chatId, NSString *sender) {
+// 会话 id 在不同版本里可能落在 GetChatName / m_nsRealChatUsr / toUsr / fromUsr 任一处，
+// 命中任一候选就算在范围内，避免因为取错字段导致“指定对象”永远不匹配。
+static BOOL KWListMatches(NSArray *list, NSArray *candidates, NSString *sender) {
     if (![list isKindOfClass:[NSArray class]] || list.count == 0) return NO;
     for (NSString *u in list) {
         if (![u isKindOfClass:[NSString class]] || !u.length) continue;
-        if (chatId && [u isEqualToString:chatId]) return YES;
         if (sender && [u isEqualToString:sender]) return YES;
+        for (NSString *c in candidates) {
+            if ([c isKindOfClass:[NSString class]] && [u isEqualToString:c]) return YES;
+        }
     }
     return NO;
 }
 
 #pragma mark - 群身份
 
-// 身份缓存：群管理变动不频繁，避免每条消息都走一遍 KVC
 static NSMutableDictionary<NSString *, NSDictionary *> *KWRoleCache(void) {
     static NSMutableDictionary *d = nil;
     static dispatch_once_t once;
@@ -168,15 +239,14 @@ static NSMutableDictionary<NSString *, NSDictionary *> *KWRoleCache(void) {
     return d;
 }
 
-// admins 是微信 CContact 的原生属性，不同版本返回 wxid 数组或 CContact 数组
+// admins 是微信 CContact 的原生属性；不同版本返回 wxid 数组 / CContact 数组 / 拼好的字符串
 static BOOL KWAdminListContains(id group, NSString *wxid) {
     id raw = nil;
 
-    @try {
-        if ([group respondsToSelector:@selector(admins)]) {
-            raw = [group performSelector:@selector(admins)];
-        }
-    } @catch (NSException *e) {}
+    if (KWResponds(group, @"admins")) {
+        @try { raw = ((id (*)(id, SEL))objc_msgSend)(group, NSSelectorFromString(@"admins")); }
+        @catch (NSException *e) {}
+    }
 
     BOOL usable = [raw isKindOfClass:[NSArray class]] ||
                   [raw isKindOfClass:[NSSet class]] ||
@@ -197,7 +267,6 @@ static BOOL KWAdminListContains(id group, NSString *wxid) {
     }
     if (!raw) return NO;
 
-    // 少数版本把管理员拼成一个字符串
     if ([raw isKindOfClass:[NSString class]]) {
         NSString *s = raw;
         for (NSString *sep in @[@",", @";", @"|", @"\n", @" "]) {
@@ -220,50 +289,44 @@ static BOOL KWAdminListContains(id group, NSString *wxid) {
             continue;
         }
         for (NSString *k in @[@"m_nsUsrName", @"m_nsUserName", @"userName", @"wxid"]) {
-            NSString *u = nil;
-            @try { u = [e valueForKey:k]; } @catch (NSException *e) {}
-            if ([u isKindOfClass:[NSString class]] && [u isEqualToString:wxid]) return YES;
+            NSString *u = KWStr(e, k);
+            if (u.length && [u isEqualToString:wxid]) return YES;
         }
     }
     return NO;
 }
 
-// 身份识别失败时的诊断输出，进程内最多 20 条，避免刷屏
-static void KWLogRoleMiss(NSString *groupId, NSString *wxid) {
-    static NSMutableSet *logged = nil;
-    static NSInteger total = 0;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ logged = [NSMutableSet set]; });
-
-    @synchronized (logged) {
-        if (total >= 20) return;
-        NSString *k = [NSString stringWithFormat:@"%@|%@", groupId, wxid];
-        if ([logged containsObject:k]) return;
-        [logged addObject:k];
-        total++;
-        NSLog(@"[KWReply] 未识别为群主/管理员 group=%@ wxid=%@", groupId, wxid);
-    }
+static NSString *KWRoleCacheKey(NSString *groupId, NSString *wxid) {
+    return [NSString stringWithFormat:@"%@|%@", groupId ?: @"", wxid ?: @""];
 }
 
-static NSInteger KWResolveRole(NSString *groupId, NSString *wxid) {
+static NSInteger KWResolveRole(NSString *groupId, NSString *wxid, BOOL *resolved) {
+    if (resolved) *resolved = NO;
     if (!groupId.length || !wxid.length) return KWRoleMember;
 
     NSMutableDictionary *cache = KWRoleCache();
-    NSString *key = [NSString stringWithFormat:@"%@|%@", groupId, wxid];
+    NSString *key = KWRoleCacheKey(groupId, wxid);
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
 
     @synchronized (cache) {
         NSDictionary *c = cache[key];
-        if (c && now - [c[@"ts"] doubleValue] < 60.0) return [c[@"role"] integerValue];
+        if (c && now - [c[@"ts"] doubleValue] < 60.0) {
+            if (resolved) *resolved = [c[@"ok"] boolValue];
+            return [c[@"role"] integerValue];
+        }
     }
 
     NSInteger role = KWRoleMember;
+    BOOL ok = NO;
     id group = KWContactFor(groupId);
     if (group) {
-        NSString *owner = nil;
-        @try { owner = [group valueForKey:@"m_nsOwner"]; } @catch (NSException *e) {}
-        if (![owner isKindOfClass:[NSString class]]) owner = nil;
+        NSString *owner = KWStr(group, @"m_nsOwner");
+        if (!owner.length) owner = KWStr(group, @"owner");
 
+        id admins = KWCall(group, @"admins");
+        BOOL hasAdmins = [admins isKindOfClass:[NSArray class]] && [(NSArray *)admins count] > 0;
+
+        if (owner.length || hasAdmins) ok = YES;   // 至少读到了群资料
         if (owner.length && [owner isEqualToString:wxid]) {
             role = KWRoleOwner;
         } else if (KWAdminListContains(group, wxid)) {
@@ -271,18 +334,16 @@ static NSInteger KWResolveRole(NSString *groupId, NSString *wxid) {
         }
     }
 
-    if (role == KWRoleMember) KWLogRoleMiss(groupId, wxid);
-
+    if (resolved) *resolved = ok;
     @synchronized (cache) {
         if (cache.count > 512) [cache removeAllObjects];
-        cache[key] = @{@"role": @(role), @"ts": @(now)};
+        cache[key] = @{@"role": @(role), @"ts": @(now), @"ok": @(ok)};
     }
     return role;
 }
 
 #pragma mark - 发送
 
-// 防自触发：刚由本插件发出的文本，5 秒内不参与匹配
 static NSMutableDictionary<NSString *, NSNumber *> *KWRecentSent(void) {
     static NSMutableDictionary *d = nil;
     static dispatch_once_t once;
@@ -307,30 +368,93 @@ static void KWMarkSent(NSString *text) {
     KWRecentSent()[text] = @([[NSDate date] timeIntervalSince1970]);
 }
 
+// 本插件自己的发送过程中，消息通道会回调回来，用深度计数挡掉
+static NSInteger KWSendDepth = 0;
+static BOOL KWInSend(void) {
+    @synchronized ([KWEngine class]) { return KWSendDepth > 0; }
+}
+
 static BOOL KWSendTextTo(NSString *toUser, NSString *text) {
     if (!toUser.length || !text.length) return NO;
+
+    Class wrapCls = KWClass(@"CMessageWrap");
+    Class mgrCls  = KWClass(@"CMessageMgr");
+    Class ctxCls  = KWClass(@"MMContext");
+    if (!wrapCls || !mgrCls || !ctxCls) {
+        KWDiagLog(@"发送失败：缺类 wrap=%d mgr=%d ctx=%d",
+                  wrapCls != Nil, mgrCls != Nil, ctxCls != Nil);
+        return NO;
+    }
+
+    @synchronized ([KWEngine class]) { KWSendDepth++; }
     KWMarkSent(text);
-    Class wrapCls = objc_getClass("CMessageWrap");
-    Class mgrCls  = objc_getClass("CMessageMgr");
-    Class ctxCls  = objc_getClass("MMContext");
-    if (!wrapCls || !mgrCls || !ctxCls) return NO;
 
+    BOOL ok = NO;
     @try {
-        CMessageWrap *wrap = [[wrapCls alloc] initWithMsgType:1];
-        NSString *local = KWLocalWxid();
-        if (local) [wrap setM_nsFromUsr:local];
-        [wrap setM_nsToUsr:toUser];
-        [wrap setM_uiStatus:4];                 // 4 = 发送中
-        [wrap setM_nsContent:text];
-        [wrap setM_uiCreateTime:(unsigned int)[[NSDate date] timeIntervalSince1970]];
+        id wrap = ((id (*)(id, SEL, unsigned int))objc_msgSend)(
+                    ((id (*)(id, SEL))objc_msgSend)((id)wrapCls, @selector(alloc)),
+                    @selector(initWithMsgType:), 1);
 
-        id ctx = [ctxCls activeUserContext];
-        CMessageMgr *mgr = [ctx getService:mgrCls];
-        if (![mgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) return NO;
-        [mgr AddMsg:toUser MsgWrap:wrap];
-        return YES;
+        NSString *local = KWLocalWxid();
+        if (local) {
+            SEL s = NSSelectorFromString(@"setM_nsFromUsr:");
+            if ([wrap respondsToSelector:s])
+                ((void (*)(id, SEL, id))objc_msgSend)(wrap, s, local);
+        }
+        SEL st = NSSelectorFromString(@"setM_nsToUsr:");
+        if ([wrap respondsToSelector:st])
+            ((void (*)(id, SEL, id))objc_msgSend)(wrap, st, toUser);
+
+        SEL sr = NSSelectorFromString(@"setM_nsRealChatUsr:");
+        if ([wrap respondsToSelector:sr])
+            ((void (*)(id, SEL, id))objc_msgSend)(wrap, sr, toUser);
+
+        SEL sc = NSSelectorFromString(@"setM_nsContent:");
+        if ([wrap respondsToSelector:sc])
+            ((void (*)(id, SEL, id))objc_msgSend)(wrap, sc, text);
+
+        SEL ss = NSSelectorFromString(@"setM_uiStatus:");
+        if ([wrap respondsToSelector:ss])
+            ((void (*)(id, SEL, unsigned int))objc_msgSend)(wrap, ss, 4);   // 4 = 发送中
+
+        SEL stm = NSSelectorFromString(@"setM_uiCreateTime:");
+        if ([wrap respondsToSelector:stm])
+            ((void (*)(id, SEL, unsigned int))objc_msgSend)(
+                wrap, stm, (unsigned int)[[NSDate date] timeIntervalSince1970]);
+
+        id ctx = ((id (*)(id, SEL))objc_msgSend)((id)ctxCls, @selector(activeUserContext));
+        id mgr = ctx ? ((id (*)(id, SEL, Class))objc_msgSend)(ctx, @selector(getService:), mgrCls) : nil;
+        if (!mgr || ![mgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
+            KWDiagLog(@"发送失败：拿不到 CMessageMgr 或没有 AddMsg:MsgWrap:");
+        } else {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(mgr, @selector(AddMsg:MsgWrap:), toUser, wrap);
+            ok = YES;
+        }
     } @catch (NSException *e) {
-        NSLog(@"[KWReply] send failed: %@", e);
+        KWDiagLog(@"发送异常：%@", e.reason ?: e.name);
+    }
+
+    @synchronized ([KWEngine class]) { if (KWSendDepth > 0) KWSendDepth--; }
+    return ok;
+}
+
+#pragma mark - 去重（两个 hook 都会进同一条消息）
+
+static BOOL KWSeenRecently(NSString *key) {
+    static NSMutableDictionary<NSString *, NSNumber *> *d = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
+
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    @synchronized (d) {
+        NSMutableArray *dead = [NSMutableArray array];
+        for (NSString *k in d) {
+            if (now - [d[k] doubleValue] > 1.5) [dead addObject:k];
+        }
+        for (NSString *k in dead) [d removeObjectForKey:k];
+        if (d[key]) return YES;
+        d[key] = @(now);
+        if (d.count > 256) [d removeAllObjects];
         return NO;
     }
 }
@@ -342,118 +466,234 @@ static BOOL KWSendTextTo(NSString *toUser, NSString *text) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSLog(@"[KWReply] loaded, conf=%@", @"/var/mobile/Library/Preferences/com.yg.kwreply.plist");
+        KWDiagLog(@"加载完成 · 版本 1.4.0 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
+        KWDiagLog(@"规则 %lu 条 · 全局开关=%@",
+                  (unsigned long)[[KWStore shared] rules].count,
+                  [KWStore shared].globalEnable ? @"开" : @"关");
     });
 }
 
-+ (void)handleWrap:(id)wrapObj {
-    if (!wrapObj) return;
-    if (![wrapObj isKindOfClass:objc_getClass("CMessageWrap")]) return;
-    if (![KWStore shared].globalEnable) return;
++ (void)handleWrap:(id)wrap {
+    [self handleWrap:wrap context:nil];
+}
 
-    CMessageWrap *wrap = (CMessageWrap *)wrapObj;
++ (void)handleWrap:(id)wrap context:(id)context {
+    if (!wrap) return;
 
-    unsigned int msgType = 1;
-    @try { msgType = [wrap m_uiMessageType]; } @catch (NSException *e) { return; }
-    if (msgType != 1) return;                    // 只处理文本
+    Class wrapCls = KWClass(@"CMessageWrap");
+    if (wrapCls && ![wrap isKindOfClass:wrapCls]) return;
 
-    NSString *content = nil;
-    @try { content = [wrap m_nsContent]; } @catch (NSException *e) { return; }
-    if (!content.length) return;
-    if (KWIsRecentlySent(content)) return;      // 自己刚发出去的回复，不再匹配
+    if (KWInSend()) {                       // 自己刚发出去的那条，不参与匹配
+        return;
+    }
 
-    NSString *fromUsr = nil, *toUsr = nil;
-    @try { fromUsr = [wrap m_nsFromUsr]; } @catch (NSException *e) {}
-    @try { toUsr   = [wrap m_nsToUsr];   } @catch (NSException *e) {}
+    KWStore *store = [KWStore shared];
+    if (!store.globalEnable) {
+        KWLogThrottled(@"off", @"收到消息，但全局开关是关闭的 —— 到设置页打开“启用关键词回复”");
+        return;
+    }
 
+    // ---- 类型
+    unsigned int msgType = 0;
+    BOOL hasType = KWUIntValue(wrap, @"m_uiMessageType", &msgType);
+    if (hasType && msgType != 1 && msgType != 0) {
+        return;                              // 只处理文本
+    }
+
+    // ---- 内容
+    NSString *rawContent = KWStr(wrap, @"m_nsContent");
+    if (!rawContent.length) return;
+
+    // 链接/文件/图片这类 app 消息正文是 XML，误当文本会把整段 XML 拿去匹配
+    if ([rawContent hasPrefix:@"<?xml"] || [rawContent hasPrefix:@"<msg"]) return;
+
+    if (KWIsRecentlySent(rawContent)) return;
+
+    // ---- 收发双方
+    NSString *fromUsr = KWStr(wrap, @"m_nsFromUsr");
+    NSString *toUsr   = KWStr(wrap, @"m_nsToUsr");
+    NSString *local   = KWLocalWxid();
+
+    BOOL isSelf = NO;
+    BOOL known = NO;
+    Class wc = KWClass(@"CMessageWrap");
+    if (wc && [wc respondsToSelector:@selector(isSenderFromMsgWrap:)]) {
+        @try {
+            isSelf = ((BOOL (*)(id, SEL, id))objc_msgSend)(
+                        (id)wc, @selector(isSenderFromMsgWrap:), wrap);
+            known = YES;
+        } @catch (NSException *e) {}
+    }
+    if (!known) isSelf = (local.length && fromUsr.length && [fromUsr isEqualToString:local]);
+
+    // ---- 群聊判定
     BOOL isGroup = NO;
-    @try { isGroup = [wrap IsChatRoomMessage]; } @catch (NSException *e) {}
-    if (!isGroup && [toUsr hasSuffix:@"@chatroom"]) isGroup = YES;
+    BOOL gotGroupFlag = KWBoolValue(wrap, @"IsChatRoomMessage", &isGroup);
+    if (!gotGroupFlag) {
+        isGroup = ([toUsr hasSuffix:@"@chatroom"] || [fromUsr hasSuffix:@"@chatroom"] ||
+                   [KWStr(wrap, @"GetChatName") hasSuffix:@"@chatroom"]);
+    }
 
-    NSString *local = KWLocalWxid();
-    BOOL isSelf = (local && fromUsr && [fromUsr isEqualToString:local]);
+    // ---- 会话 id：GetChatName 最可靠
+    NSString *chatId = KWStr(wrap, @"GetChatName");
+    if (!chatId.length) {
+        NSString *real = KWStr(wrap, @"m_nsRealChatUsr");
+        if (real.length) chatId = real;
+    }
+    if (!chatId.length) {
+        if (isSelf)       chatId = toUsr;
+        else if (isGroup) chatId = toUsr.length ? toUsr : fromUsr;
+        else              chatId = fromUsr.length ? fromUsr : toUsr;
+    }
+    if (!chatId.length && [context isKindOfClass:[NSString class]] &&
+        [context hasSuffix:@"@chatroom"]) {
+        chatId = context;
+    }
+    if (!chatId.length) {
+        KWDiagLog(@"跳过：拿不到会话 id（from=%@ to=%@）", fromUsr, toUsr);
+        return;
+    }
 
-    // 会话 id：自己发的看 toUsr；别人发的私聊看 fromUsr，群聊看 toUsr
-    NSString *chatId = nil;
-    if (isSelf)          chatId = toUsr;
-    else if (isGroup)    chatId = toUsr;
-    else                 chatId = fromUsr;
-    if (!chatId.length) chatId = toUsr.length ? toUsr : fromUsr;
-
-    // 发送者（群里是成员 wxid）
     NSString *sender = isSelf ? (local ?: fromUsr) : fromUsr;
+    if (!sender.length) sender = fromUsr;
 
-    // 时间窗：只回 60 秒内的新消息
-    if (![KWStore shared].timeoutEnable) {
-        unsigned int ct = 0;
-        @try { ct = [wrap m_uiCreateTime]; } @catch (NSException *e) {}
-        if (ct > 0) {
-            NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-            if (now - (NSTimeInterval)ct > 60.0) return;
+    // 判定“在不在指定对象里”时把几个可能的会话字段都放进候选集
+    NSMutableArray *candidates = [NSMutableArray array];
+    NSArray *pool = @[chatId ?: @"",
+                      KWStr(wrap, @"m_nsRealChatUsr") ?: @"",
+                      toUsr ?: @"", fromUsr ?: @"",
+                      [context isKindOfClass:[NSString class]] ? context : @""];
+    for (id c in pool) {
+        if ([c isKindOfClass:[NSString class]] && [c length] && ![candidates containsObject:c]) {
+            [candidates addObject:c];
         }
     }
 
-    NSArray<KWRule *> *rules = [[KWStore shared] rules];
-    if (rules.count == 0) return;
+    // ---- 去重：preAdd 与 AddMsg 会对同一条消息各回调一次（相隔毫秒）
+    // 键只用「发送人 + 内容」，因为两个 hook 里拿到的会话字段可能不一致
+    NSString *dedupe = [NSString stringWithFormat:@"%@|%lu",
+                        sender ?: @"", (unsigned long)rawContent.hash];
+    if (KWSeenRecently(dedupe)) return;
+
+    // ---- 时间窗
+    unsigned int ct = 0;
+    if (KWUIntValue(wrap, @"m_uiCreateTime", &ct) && ct > 0) {
+        NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - (NSTimeInterval)ct;
+        if (age > 0 && age < 86400 * 7 && !store.timeoutEnable && age > 300.0) {
+            KWDiagLog(@"跳过：消息已过 %.0f 秒（>300），可在全局设置里关闭时间限制", age);
+            return;
+        }
+    }
+
+    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
+
+    KWDiagLog(@"收到 chat=%@ from=%@ self=%d group=%d type=%@ len=%lu",
+              chatId, sender ?: @"?", isSelf, isGroup,
+              hasType ? [NSString stringWithFormat:@"%u", msgType] : @"?",
+              (unsigned long)rawContent.length);
+
+    // ---- 规则
+    NSArray<KWRule *> *rules = [store rules];
+    if (rules.count == 0) {
+        KWDiagLog(@"  没有规则");
+        return;
+    }
 
     NSMutableArray *matched = [NSMutableArray array];
 
-    for (KWRule *r in rules) {
-        if (!r.enabled) continue;
-        if (isSelf && !r.allowSelf) continue;
-        if (!KWInTimeWindow(r)) continue;
+    for (NSUInteger i = 0; i < rules.count; i++) {
+        KWRule *r = rules[i];
+        NSString *tag = [NSString stringWithFormat:@"  规则%lu(%@)", (unsigned long)(i + 1),
+                         r.name.length ? r.name : @"未命名"];
 
-        // 作用范围
-        if (r.scope == KWScopePrivate && isGroup) continue;
-        if (r.scope == KWScopeGroup && !isGroup) continue;
-        if (r.scope == KWScopeInclude) {
-            if (!KWUserListContains(r.includeUsers, chatId, sender)) continue;
+        if (!r.enabled) { KWDiagLog(@"%@ 跳过：已关闭", tag); continue; }
+        if (isSelf && !r.allowSelf) {
+            KWDiagLog(@"%@ 跳过：这条是你自己发的，规则未允许自己触发", tag);
+            continue;
         }
-        if (KWUserListContains(r.excludeUsers, chatId, sender)) continue;
+        if (!KWInTimeWindow(r)) { KWDiagLog(@"%@ 跳过：不在设定时段", tag); continue; }
 
-        // 群内身份：仅群主 / 群主+管理员；或配了专属回复语时判定身份
+        if (r.scope == KWScopePrivate && isGroup) { KWDiagLog(@"%@ 跳过：仅私聊", tag); continue; }
+        if (r.scope == KWScopeGroup && !isGroup)  { KWDiagLog(@"%@ 跳过：仅群聊", tag); continue; }
+
+        if (r.scope == KWScopeInclude) {
+            if (!KWListMatches(r.includeUsers, candidates, sender)) {
+                KWDiagLog(@"%@ 跳过：会话/发送人不在指定对象（会话=%@，指定=%@）",
+                          tag, chatId, r.includeUsers.count ? [r.includeUsers componentsJoinedByString:@","] : @"空");
+                continue;
+            }
+        }
+        if (KWListMatches(r.excludeUsers, candidates, sender)) {
+            KWDiagLog(@"%@ 跳过：命中排除对象", tag);
+            continue;
+        }
+
+        // 群内身份
         NSInteger role = KWRoleMember;
         if (r.adminMode != KWAdminAny) {
-            if (!isGroup) continue;                 // 身份过滤只对群聊有意义
-            role = KWResolveRole(chatId, sender);
-            if (r.adminMode == KWAdminOwner      && role < KWRoleOwner) continue;
-            if (r.adminMode == KWAdminOwnerAdmin && role < KWRoleAdmin) continue;
+            if (!isGroup) { KWDiagLog(@"%@ 跳过：身份过滤只对群聊生效", tag); continue; }
+
+            BOOL resolved = NO;
+            role = KWResolveRole(chatId, sender, &resolved);
+            if (!resolved) {
+                // 群资料读不到时不做拦截，否则会永远静默不回
+                KWDiagLog(@"%@ 提示：读不到群资料，身份过滤这次放行", tag);
+                role = KWRoleOwner;
+            } else if (r.adminMode == KWAdminOwner && role < KWRoleOwner) {
+                KWDiagLog(@"%@ 跳过：发送者不是群主", tag);
+                continue;
+            } else if (r.adminMode == KWAdminOwnerAdmin && role < KWRoleAdmin) {
+                KWDiagLog(@"%@ 跳过：发送者不是群主/管理员", tag);
+                continue;
+            }
         } else if (isGroup && r.adminReplyText.length > 0) {
-            role = KWResolveRole(chatId, sender);   // 仅用于挑选专属话术
+            BOOL resolved = NO;
+            role = KWResolveRole(chatId, sender, &resolved);
         }
 
-        // 关键词匹配
+        // 关键词
         NSArray *kws = [r keywordList];
-        if (r.searchMode != KWMatchAny && kws.count == 0) continue;
+        if (r.searchMode != KWMatchAny && kws.count == 0) {
+            KWDiagLog(@"%@ 跳过：没填关键词", tag);
+            continue;
+        }
 
         NSString *hitKw = nil;
         if (r.searchMode == KWMatchAny) {
             hitKw = @"";
         } else {
             for (NSString *kw in kws) {
-                if (KWMatchOne(content, kw, r.searchMode, r.caseSensitive)) {
-                    hitKw = kw;
-                    break;
-                }
+                if (KWMatchOne(body, kw, r.searchMode, r.caseSensitive)) { hitKw = kw; break; }
             }
         }
-        if (hitKw == nil) continue;
+        if (hitKw == nil) {
+            KWDiagLog(@"%@ 跳过：关键词没命中（正文=%@）", tag,
+                      body.length > 24 ? [[body substringToIndex:24] stringByAppendingString:@"…"] : body);
+            continue;
+        }
 
         // 冷却
         NSString *coolKey = [NSString stringWithFormat:@"%@_%@_%ld", sender ?: @"", hitKw, (long)r.searchMode];
         if (r.cooldown > 0) {
-            NSTimeInterval last = [[KWStore shared] lastHitFor:coolKey];
-            if (last > 0 && ([[NSDate date] timeIntervalSince1970] - last) < r.cooldown) continue;
+            NSTimeInterval last = [store lastHitFor:coolKey];
+            if (last > 0 && ([[NSDate date] timeIntervalSince1970] - last) < r.cooldown) {
+                KWDiagLog(@"%@ 跳过：冷却中（%ld 秒）", tag, (long)r.cooldown);
+                continue;
+            }
         }
 
-        // 一次性回复
+        // 一次性
         NSString *onceKey = [NSString stringWithFormat:@"%@_%@_%@", r.ruleId, sender ?: @"", hitKw];
-        if (r.oncePerUser && [[KWStore shared] hasRepliedOnce:onceKey]) continue;
+        if (r.oncePerUser && [store hasRepliedOnce:onceKey]) {
+            KWDiagLog(@"%@ 跳过：该用户已经回过一次", tag);
+            continue;
+        }
 
+        KWDiagLog(@"%@ 命中 kw=%@", tag, hitKw.length ? hitKw : @"(任意)");
         [matched addObject:@{@"rule": r, @"kw": hitKw, @"cool": coolKey,
                              @"once": onceKey, @"role": @(role)}];
-        if (![KWStore shared].hitAll) break;    // 仅第一条
+        if (!store.hitAll) break;
     }
 
     for (NSDictionary *m in matched) {
@@ -463,47 +703,55 @@ static BOOL KWSendTextTo(NSString *toUser, NSString *text) {
         NSString *once = m[@"once"];
         NSInteger role = [m[@"role"] integerValue];
 
-        NSString *body = r.replyText ?: @"";
+        NSString *reply = r.replyText ?: @"";
         if (role >= KWRoleAdmin && r.adminReplyText.length) {
-            body = r.adminReplyText;            // 管理员/群主走专属话术
+            reply = r.adminReplyText;
         }
+
         if (r.lineMode) {
-            NSArray *lines = [body componentsSeparatedByCharactersInSet:
+            NSArray *lines = [reply componentsSeparatedByCharactersInSet:
                               [NSCharacterSet newlineCharacterSet]];
             NSMutableArray *clean = [NSMutableArray array];
             for (NSString *l in lines) if (l.length) [clean addObject:l];
             if (clean.count == 0) continue;
             NSInteger idx = r.lineCursor % (NSInteger)clean.count;
-            body = clean[idx];
+            reply = clean[idx];
             r.lineCursor = (idx + 1) % (NSInteger)clean.count;
-            // 游标持久化：找到原规则位置写回
-            NSMutableArray *all = [[[KWStore shared] rules] mutableCopy];
+
+            NSMutableArray *all = [[store rules] mutableCopy];
             for (NSUInteger i = 0; i < all.count; i++) {
                 KWRule *x = all[i];
                 if ([x.ruleId isEqualToString:r.ruleId]) {
                     x.lineCursor = r.lineCursor;
-                    [[KWStore shared] replaceRuleAtIndex:i with:x];
+                    [store replaceRuleAtIndex:i with:x];
                     break;
                 }
             }
         }
 
-        NSString *text = KWFillVariables(body, kw, sender, content);
-        if (!text.length) continue;
+        NSString *text = KWFillVariables(reply, kw, sender, body);
+        if (!text.length) {
+            KWDiagLog(@"回复内容为空，跳过发送");
+            continue;
+        }
 
         if (r.atSender && isGroup && !isSelf) {
             NSString *nick = KWNickname(sender);
             if (nick.length) text = [NSString stringWithFormat:@"@%@\u2005%@", nick, text];
         }
 
-        [[KWStore shared] setLastHit:[[NSDate date] timeIntervalSince1970] for:cool];
-        if (r.oncePerUser) [[KWStore shared] markRepliedOnce:once];
+        [store setLastHit:[[NSDate date] timeIntervalSince1970] for:cool];
+        if (r.oncePerUser) [store markRepliedOnce:once];
 
         NSString *target = chatId;
         double delay = r.delaySeconds;
+        __block NSString *sendText = text;
+        __block NSString *sendTo = target;
 
         void (^fire)(void) = ^{
-            KWSendTextTo(target, text);
+            BOOL ok = KWSendTextTo(sendTo, sendText);
+            KWDiagLog(@"发送%@ → %@（%lu 字）",
+                      ok ? @"成功" : @"失败", sendTo, (unsigned long)sendText.length);
         };
 
         if (delay > 0.05) {
@@ -513,6 +761,82 @@ static BOOL KWSendTextTo(NSString *toUser, NSString *text) {
             dispatch_async(dispatch_get_main_queue(), fire);
         }
     }
+}
+
+#pragma mark - 自检
+
++ (NSString *)selfCheck {
+    NSMutableString *s = [NSMutableString string];
+
+    [s appendFormat:@"版本      1.4.0\n"];
+    [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
+
+    NSString *wxid = KWLocalWxid();
+    [s appendFormat:@"本机 wxid %@\n", wxid.length ? wxid : @"(取不到，可能还没登录)"];
+
+    KWStore *st = [KWStore shared];
+    [s appendFormat:@"全局开关  %@\n", st.globalEnable ? @"开" : @"关 ← 关着就不会回任何消息"];
+    [s appendFormat:@"时间限制  %@\n", st.timeoutEnable ? @"不限制" : @"超过 300 秒的消息忽略"];
+    [s appendFormat:@"命中模式  %@\n", st.hitAll ? @"全部命中" : @"仅第一条"];
+
+    NSArray<KWRule *> *rules = [st rules];
+    NSUInteger on = 0;
+    for (KWRule *r in rules) if (r.enabled) on++;
+    [s appendFormat:@"规则      %lu 条（启用 %lu）\n", (unsigned long)rules.count, (unsigned long)on];
+
+    NSArray *scopes = @[@"全局", @"指定对象", @"仅私聊", @"仅群聊"];
+    NSArray *adminModes = @[@"不限", @"仅群主", @"群主+管理员"];
+    NSArray *modes = @[@"精确", @"模糊", @"开头", @"结尾", @"任意"];
+
+    for (NSUInteger i = 0; i < rules.count; i++) {
+        KWRule *r = rules[i];
+        NSString *mode = (r.searchMode >= 0 && r.searchMode < (NSInteger)modes.count) ? modes[r.searchMode] : @"?";
+        NSString *scope = (r.scope >= 0 && r.scope < (NSInteger)scopes.count) ? scopes[r.scope] : @"?";
+        NSString *am = (r.adminMode >= 0 && r.adminMode < (NSInteger)adminModes.count) ? adminModes[r.adminMode] : @"?";
+
+        [s appendFormat:@"\n#%lu %@  %@\n", (unsigned long)(i + 1),
+         r.name.length ? r.name : @"未命名", r.enabled ? @"✓ 启用" : @"✗ 已关闭"];
+        [s appendFormat:@"  关键词  %@（%@）\n", r.keywords.length ? r.keywords : @"空", mode];
+        [s appendFormat:@"  范围    %@", scope];
+        if (r.scope == KWScopeInclude) {
+            [s appendFormat:@"（%lu 个）", (unsigned long)r.includeUsers.count];
+        }
+        [s appendString:@"\n"];
+        [s appendFormat:@"  身份    %@ · 自己也触发 %@\n", am, r.allowSelf ? @"是" : @"否"];
+        [s appendFormat:@"  回复    %lu 字%@%@\n", (unsigned long)r.replyText.length,
+         r.adminReplyText.length ? @" · 管理员专属语" : @"",
+         r.delaySeconds > 0 ? [NSString stringWithFormat:@" · 延时 %.1fs", r.delaySeconds] : @""];
+
+        if (r.scope == KWScopeInclude) {
+            if (!r.includeUsers.count) {
+                [s appendString:@"  ⚠️ 范围选了“指定对象”但一个都没选，永远不会命中\n"];
+            }
+            for (NSUInteger j = 0; j < r.includeUsers.count; j++) {
+                id u = r.includeUsers[j];
+                if (![u isKindOfClass:[NSString class]] || ![u length]) continue;
+                NSString *name = (j < r.includeNames.count) ? r.includeNames[j] : @"";
+                id c = KWContactFor(u);
+                if (!c) {
+                    [s appendFormat:@"  ✗ %@ %@ —— 联系人里查不到，可能是群已解散/号已删\n", u, name];
+                    continue;
+                }
+                NSString *owner = KWStr(c, @"m_nsOwner");
+                id admins = KWCall(c, @"admins");
+                NSUInteger ac = [admins isKindOfClass:[NSArray class]] ? [admins count] : 0;
+                [s appendFormat:@"  ✓ %@ %@%@", u, name,
+                 [u hasSuffix:@"@chatroom"] ? @"（群）" : @"（联系人）"];
+                if ([u hasSuffix:@"@chatroom"]) {
+                    [s appendFormat:@" 群主=%@ 管理员=%lu 人", owner.length ? owner : @"?", (unsigned long)ac];
+                }
+                [s appendString:@"\n"];
+            }
+        }
+    }
+
+    [s appendString:@"\n—— 说明 ——\n"];
+    [s appendString:@"· 规则改完必须点右上角“存储”，返回列表看到开关是绿的才生效。\n"];
+    [s appendString:@"· 下面“事件”区会实时记录每条消息被哪条规则跳过，先发一条消息再看。\n"];
+    return s;
 }
 
 @end

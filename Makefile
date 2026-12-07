@@ -1,5 +1,5 @@
 TWEAK_NAME = KWReply
-KWReply_FILES = Tweak.xm KWRule.m KWStore.m KWEngine.m KWSettingVC.m KWSelect.m
+KWReply_FILES = Tweak.xm KWRule.m KWStore.m KWEngine.m KWSettingVC.m KWSelect.m KWDiag.m
 KWReply_CFLAGS = -fobjc-arc -Wno-everything -Wno-deprecated-declarations
 KWReply_FRAMEWORKS = UIKit Foundation
 

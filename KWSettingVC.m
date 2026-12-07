@@ -6,6 +6,70 @@
 #import "KWStore.h"
 #import "KWRule.h"
 #import "KWSelect.h"
+#import "KWEngine.h"
+#import "KWDiag.h"
+
+#pragma mark - 诊断页
+
+@interface KWLogVC : UIViewController
+@property (nonatomic, strong) UITextView *tv;
+@end
+
+@implementation KWLogVC
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"诊断与自检";
+    self.view.backgroundColor = [UIColor systemBackgroundColor];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.editable = NO;
+    tv.alwaysBounceVertical = YES;
+    tv.textContainerInset = UIEdgeInsetsMake(12, 12, 40, 12);
+    tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    [self.view addSubview:tv];
+    self.tv = tv;
+
+    UIBarButtonItem *refresh = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
+                             target:self action:@selector(refresh)];
+    UIBarButtonItem *copy = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemAction
+                             target:self action:@selector(share)];
+    self.navigationItem.rightBarButtonItems = @[refresh, copy];
+
+    if (self.presentingViewController && !self.navigationController.presentingViewController) {
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                             style:UIBarButtonItemStylePlain
+                                            target:self action:@selector(closeSelf)];
+    }
+
+    [self refresh];
+}
+
+- (NSString *)compose {
+    return [NSString stringWithFormat:@"%@\n\n—— 事件（最近 400 条，发消息后回来点右上角刷新）——\n%@",
+            [KWEngine selfCheck], KWDiagText()];
+}
+
+- (void)refresh {
+    self.tv.text = [self compose];
+}
+
+- (void)share {
+    UIActivityViewController *ac =
+        [[UIActivityViewController alloc] initWithActivityItems:@[[self compose]] applicationActivities:nil];
+    ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.firstObject;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)closeSelf {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
 
 #pragma mark - 编辑页
 
@@ -67,7 +131,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
                      hint:@"点此从会话列表勾选"];
     KWField *f12 = [self f:@"排除对象" key:@"excludeUsers" kind:KWFieldUser
                      hint:@"点此从会话列表勾选"];
-    KWField *f13 = [self f:@"允许自己触发" key:@"allowSelf" kind:KWFieldSwitch hint:nil];
+    KWField *f13 = [self f:@"允许自己触发" key:@"allowSelf" kind:KWFieldSwitch
+                    hint:@"开着时，你自己在会话里发的关键词也会回"];
 
     KWField *f14 = [self f:@"限时段" key:@"timeMode" kind:KWFieldSwitch hint:@"关闭=全天"];
     KWField *f15 = [self f:@"时段" key:@"timeRange" kind:KWFieldText hint:@"格式 08:00-23:59"];
@@ -415,7 +480,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    return s == 0 ? 3 : _rules.count;
+    return s == 0 ? 4 : _rules.count;
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
@@ -424,7 +489,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s != 0) return nil;
-    return @"默认只回复 60 秒内收到的消息。点击右侧添加按钮新建规则，左滑删除。";
+    return @"规则默认回 5 分钟内收到的消息，并且自己也触发（方便测试）。\n"
+           @"发一条消息后进“诊断与自检”，能看到它被哪条规则、因为什么原因跳过。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -439,15 +505,19 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
             cell.accessoryView = sw;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else if (ip.row == 1) {
-            cell.textLabel.text = @"关闭 60 秒时间限制";
+            cell.textLabel.text = @"忽略消息时间限制";
             UISwitch *sw = [[UISwitch alloc] init];
             sw.on = [KWStore shared].timeoutEnable;
             [sw addTarget:self action:@selector(toggleTimeout:) forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = sw;
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else {
+        } else if (ip.row == 2) {
             cell.textLabel.text = @"规则命中模式";
             cell.detailTextLabel.text = [KWStore shared].hitAll ? @"全部命中" : @"仅第一条";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            cell.textLabel.text = @"诊断与自检";
+            cell.detailTextLabel.text = @"看消息为什么没触发";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     } else {
@@ -478,6 +548,11 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0 && ip.row == 3) {
+        KWLogVC *vc = [[KWLogVC alloc] init];
+        [self kw_push:vc];
+        return;
+    }
     if (ip.section == 0 && ip.row == 2) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"规则命中模式"
                                                                   message:nil
