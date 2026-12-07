@@ -160,7 +160,41 @@ static void swizzle(Class cls, NSString *selName, IMP newImp, IMP *outOld) {
 
 LOG_ORIG1(wind_init, id)
 LOG_ORIG0(wind_load)
-LOG_ORIG2(wind_show, id, id)
+
+// show 的时候顺便把 delegate 是谁、实现了哪些回调打出来
+static void probe_delegate(id self);
+
+static IMP g_wind_show = NULL;
+static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
+    nlog(@"▶ showAdFromRootViewController:options:  %@", NSStringFromClass([self class]));
+    probe_delegate(self);
+    dump_stack("wind_show");
+    if (g_wind_show) ((void (*)(id, SEL, id, id))g_wind_show)(self, _cmd, vc, opts);
+}
+
+static void probe_delegate(id self) {
+    SEL dsel = NSSelectorFromString(@"delegate");
+    if (![self respondsToSelector:dsel]) {
+        nlog(@"   (无 delegate 属性)");
+        return;
+    }
+    id d = ((id (*)(id, SEL))objc_msgSend)(self, dsel);
+    if (!d) {
+        nlog(@"   delegate = nil");
+        return;
+    }
+    nlog(@"   delegate = %@", NSStringFromClass([d class]));
+    NSArray *sels = @[@"rewardedVideoAdDidLoad:",
+                      @"rewardedVideoAdDidVisible:",
+                      @"rewardedVideoAd:didRewardSuccessWithInfo:",
+                      @"rewardedVideoAdDidClose:",
+                      @"rewardedVideoAd:didPlayFinishWithError:",
+                      @"rewardedVideoAd:didLoadFailWithError:ext:"];
+    for (NSString *s in sels) {
+        BOOL r = [d respondsToSelector:NSSelectorFromString(s)];
+        nlog(@"      %@ %@", r ? @"✓" : @"✗", s);
+    }
+}
 
 LOG_ORIG1(swift_init, id)
 LOG_ORIG0(swift_load)
