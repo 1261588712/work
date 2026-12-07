@@ -1,15 +1,25 @@
 //
 //  NoAd.dylib — iBox (com.super.tvbox) 2.5.1
-//  v6：诊断版 —— 全链路埋点，抓广告真实调用栈
+//  v7：拦截激励视频展示 + 伪造 delegate 回调
 //
-//  v5 结论：7 个 Set.contains 门槛全部 patch 成功，但激励视频照旧弹出，
-//  且 PlayerViewController.showRewardVideoAd 一次都没被调用。
-//  → 广告不是从 PlayerViewController 发起的，那 7 个门槛属于 /resolve 解析流程，
-//    而广告在解析之前就已经弹了。
+//  v6 日志确认的完整链路：
+//      playTapped (0x1001dec44)
+//        → 0x1001de940 (playTapped body)
+//          → 0x1001d30b8 (播放主体)
+//            → 0x1001d4338 (广告流程，w0=1 硬编码)
+//              → WindMillRewardVideoAd.initWithRequest:
+//                → loadAdData
+//                  → showAdFromRootViewController:options:   ← 这里拦
+//                    → (用户看完 29s) → bridge → App delegate → 播放
 //
-//  v6 只做一件事：不管广告从哪条路来，只要它要 present 一个 VC，就抓栈。
-//  同时 hook WindMill 激励视频的三层入口（OC 底层 / Swift 封装 / delegate bridge）。
-//  不改变任何行为，不会崩。
+//  广告是异步的，App 靠 delegate 回调才知道"看完了"。
+//  所以不能只是不展示，必须把 delegate 的成功回调补上。
+//
+//  策略：
+//    1. 拦 showAdFromRootViewController:options:
+//    2. 读 delegate，检查它是否实现了 didRewardSuccess + didClose
+//    3. 实现完整 → 不展示广告，直接按顺序回调（0.2s 后，给 UI 让路）
+//    4. 不完整 → 回退原实现，照常展示广告（保证不废）
 //
 
 #import <Foundation/Foundation.h>
@@ -30,7 +40,7 @@ static const uint64_t kGates[] = {
     0x100b57c74ULL, 0x100b58458ULL, 0x100b5895cULL, 0x100b59668ULL,
     0x100b5a004ULL, 0x100b5aa80ULL, 0x100b5af00ULL,
 };
-static const uint32_t kPatch = 0x52800000U;   // mov w0, #0
+static const uint32_t kPatch = 0x52800000U;
 static const int      kGateCount = (int)(sizeof(kGates) / sizeof(kGates[0]));
 
 static NSString *gLogPath = nil;
@@ -70,25 +80,22 @@ static void nlog(NSString *fmt, ...) {
     }
 }
 
-// 只打印 Player 主二进制和 WindMill 相关的帧，过滤系统噪音
 static void dump_stack(const char *tag) {
-    void *frames[64];
-    int n = backtrace(frames, 64);
-    nlog(@"--- 调用栈 [%s] (%d 帧) ---", tag, n);
-    for (int i = 0; i < n && i < 26; i++) {
+    void *frames[48];
+    int n = backtrace(frames, 48);
+    nlog(@"--- 栈 [%s] ---", tag);
+    for (int i = 0; i < n && i < 16; i++) {
         Dl_info info;
         if (dladdr(frames[i], &info) && info.dli_fname) {
             uintptr_t off = (uintptr_t)frames[i] - (uintptr_t)info.dli_fbase;
             const char *b = strrchr(info.dli_fname, '/');
-            nlog(@"    #%-2d %-26s + 0x%llx", i, b ? b + 1 : info.dli_fname,
+            nlog(@"    #%-2d %-22s + 0x%llx", i, b ? b + 1 : info.dli_fname,
                  (unsigned long long)off);
-        } else {
-            nlog(@"    #%-2d ?", i);
         }
     }
 }
 
-#pragma mark - 门槛补丁（保留）
+#pragma mark - 门槛补丁（保留，用于 /resolve 流程）
 
 static int patch_all_gates(void) {
     uintptr_t slide = _dyld_get_image_vmaddr_slide(0);
@@ -117,7 +124,7 @@ static int patch_all_gates(void) {
     return okCount;
 }
 
-#pragma mark - 通用 hook
+#pragma mark - hook
 
 static void swizzle(Class cls, NSString *selName, IMP newImp, IMP *outOld) {
     SEL sel = NSSelectorFromString(selName);
@@ -131,99 +138,100 @@ static void swizzle(Class cls, NSString *selName, IMP newImp, IMP *outOld) {
     nlog(@"  ✓ %@ %@", NSStringFromClass(cls), selName);
 }
 
-// 统一的"打日志 + 调原实现"模板
-#define LOG_ORIG0(NAME)                                                     \
-    static IMP g_##NAME = NULL;                                             \
-    static void hook_##NAME(id self, SEL _cmd) {                            \
-        nlog(@"▶ %s  %@", #NAME, NSStringFromClass([self class]));          \
-        dump_stack(#NAME);                                                  \
-        if (g_##NAME) ((void (*)(id, SEL))g_##NAME)(self, _cmd);            \
-    }
-
-#define LOG_ORIG1(NAME, T1)                                                 \
-    static IMP g_##NAME = NULL;                                             \
-    static void hook_##NAME(id self, SEL _cmd, T1 a1) {                     \
-        nlog(@"▶ %s  %@  arg=%p", #NAME, NSStringFromClass([self class]),   \
-             (__bridge void *)a1);                                                   \
-        dump_stack(#NAME);                                                  \
-        if (g_##NAME) ((void (*)(id, SEL, T1))g_##NAME)(self, _cmd, a1);    \
-    }
-
-#define LOG_ORIG2(NAME, T1, T2)                                             \
-    static IMP g_##NAME = NULL;                                             \
-    static void hook_##NAME(id self, SEL _cmd, T1 a1, T2 a2) {              \
-        nlog(@"▶ %s  %@  arg1=%p arg2=%p", #NAME,                           \
-             NSStringFromClass([self class]), (__bridge void *)a1, (__bridge void *)a2);      \
-        dump_stack(#NAME);                                                  \
-        if (g_##NAME) ((void (*)(id, SEL, T1, T2))g_##NAME)(self, _cmd, a1, a2); \
-    }
-
-LOG_ORIG1(wind_init, id)
-LOG_ORIG0(wind_load)
-
-// show 的时候顺便把 delegate 是谁、实现了哪些回调打出来
-static void probe_delegate(id self);
-
+static IMP g_swift_show = NULL;
 static IMP g_wind_show = NULL;
+
+// 崩溃自愈：跳过后写标记，回调成功才删。下次启动若发现标记还在，
+// 说明上次跳过后崩了 → 自动退回正常展示，避免崩溃循环。
+static BOOL gSkipEnabled = YES;
+
+static NSString *flag_path(void) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory,
+                                                          NSUserDomainMask, YES) firstObject];
+    return docs ? [docs stringByAppendingPathComponent:@"noad_trying"] : nil;
+}
+
+static void flag_set(void) {
+    NSString *p = flag_path();
+    if (p) [[NSFileManager defaultManager] createFileAtPath:p contents:[NSData data] attributes:nil];
+}
+
+static void flag_clear(void) {
+    NSString *p = flag_path();
+    if (p) [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+}
+
+static void hook_swift_show(id self, SEL _cmd, id vc, id opts) {
+    nlog(@"▶ swift_show  %@", NSStringFromClass([self class]));
+
+    id d = nil;
+    SEL dsel = NSSelectorFromString(@"delegate");
+    if ([self respondsToSelector:dsel]) {
+        d = ((id (*)(id, SEL))objc_msgSend)(self, dsel);
+    }
+
+    SEL sVisible = NSSelectorFromString(@"rewardedVideoAdDidVisible:");
+    SEL sReward  = NSSelectorFromString(@"rewardedVideoAd:didRewardSuccessWithInfo:");
+    SEL sFinish  = NSSelectorFromString(@"rewardedVideoAd:didPlayFinishWithError:");
+    SEL sClose   = NSSelectorFromString(@"rewardedVideoAdDidClose:");
+
+    BOOL okVisible = d && [d respondsToSelector:sVisible];
+    BOOL okReward  = d && [d respondsToSelector:sReward];
+    BOOL okFinish  = d && [d respondsToSelector:sFinish];
+    BOOL okClose   = d && [d respondsToSelector:sClose];
+
+    nlog(@"   delegate = %@", d ? NSStringFromClass([d class]) : @"nil");
+    nlog(@"   didVisible=%d didReward=%d didFinish=%d didClose=%d",
+         okVisible, okReward, okFinish, okClose);
+
+    if (!gSkipEnabled) {
+        nlog(@"   安全模式（上次跳过后异常），正常展示广告");
+        if (g_swift_show) ((void (*)(id, SEL, id, id))g_swift_show)(self, _cmd, vc, opts);
+        return;
+    }
+
+    if (okReward && okClose) {
+        nlog(@"★★★ 跳过广告：0.2s 后伪造回调");
+        flag_set();
+        __weak id wd = d;
+        __weak id ws = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            id dd = wd, ss = ws;
+            if (!dd || !ss) { nlog(@"   对象已释放，放弃"); flag_clear(); return; }
+
+            if (okVisible) {
+                nlog(@"   → didVisible");
+                ((void (*)(id, SEL, id))objc_msgSend)(dd, sVisible, ss);
+            }
+            if (okFinish) {
+                nlog(@"   → didPlayFinish(error=nil)");
+                ((void (*)(id, SEL, id, id))objc_msgSend)(dd, sFinish, ss, nil);
+            }
+            nlog(@"   → didRewardSuccess(info=nil)");
+            ((void (*)(id, SEL, id, id))objc_msgSend)(dd, sReward, ss, nil);
+
+            nlog(@"   → didClose");
+            ((void (*)(id, SEL, id))objc_msgSend)(dd, sClose, ss);
+            nlog(@"★★★ 回调完成");
+
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                flag_clear();
+                nlog(@"   1s 无异常，清除标记");
+            });
+        });
+        return;   // 不调原实现 = 不展示广告
+    }
+
+    nlog(@"   delegate 回调不完整，回退正常展示");
+    if (g_swift_show) ((void (*)(id, SEL, id, id))g_swift_show)(self, _cmd, vc, opts);
+}
+
 static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
-    nlog(@"▶ showAdFromRootViewController:options:  %@", NSStringFromClass([self class]));
-    probe_delegate(self);
-    dump_stack("wind_show");
+    nlog(@"▶ wind_show  %@", NSStringFromClass([self class]));
     if (g_wind_show) ((void (*)(id, SEL, id, id))g_wind_show)(self, _cmd, vc, opts);
 }
-
-static void probe_delegate(id self) {
-    SEL dsel = NSSelectorFromString(@"delegate");
-    if (![self respondsToSelector:dsel]) {
-        nlog(@"   (无 delegate 属性)");
-        return;
-    }
-    id d = ((id (*)(id, SEL))objc_msgSend)(self, dsel);
-    if (!d) {
-        nlog(@"   delegate = nil");
-        return;
-    }
-    nlog(@"   delegate = %@", NSStringFromClass([d class]));
-    NSArray *sels = @[@"rewardedVideoAdDidLoad:",
-                      @"rewardedVideoAdDidVisible:",
-                      @"rewardedVideoAd:didRewardSuccessWithInfo:",
-                      @"rewardedVideoAdDidClose:",
-                      @"rewardedVideoAd:didPlayFinishWithError:",
-                      @"rewardedVideoAd:didLoadFailWithError:ext:"];
-    for (NSString *s in sels) {
-        BOOL r = [d respondsToSelector:NSSelectorFromString(s)];
-        nlog(@"      %@ %@", r ? @"✓" : @"✗", s);
-    }
-}
-
-LOG_ORIG1(swift_init, id)
-LOG_ORIG0(swift_load)
-LOG_ORIG2(swift_show, id, id)
-
-LOG_ORIG1(bridge_didLoad, id)
-LOG_ORIG0(bridge_didClose)
-LOG_ORIG1(bridge_didReward, id)
-
-#pragma mark - 终极兜底：任何广告 VC 的 present
-
-static IMP g_present = NULL;
-static void hook_present(id self, SEL _cmd, UIViewController *vc, BOOL animated, id completion) {
-    NSString *cn = vc ? NSStringFromClass([vc class]) : @"nil";
-    if ([cn rangeOfString:@"Ad" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Reward" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Wind" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"Splash" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"BZi" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"CSJ" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-        [cn rangeOfString:@"GDT" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-        nlog(@"★★★ present 广告控制器: %@ (from %@)", cn, NSStringFromClass([self class]));
-        dump_stack("presentViewController");
-    }
-    if (g_present) ((void (*)(id, SEL, UIViewController *, BOOL, id))g_present)
-        (self, _cmd, vc, animated, completion);
-}
-
-#pragma mark - 开屏（保留）
 
 static void (*orig_viewDidAppear)(id, SEL, BOOL);
 static BOOL gSplashHandled = NO;
@@ -253,62 +261,37 @@ static void hook_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void NoAdInit(void) {
     @autoreleasepool {
-        nlog(@"===== NoAd v6 loaded =====");
+        nlog(@"===== NoAd v7 loaded =====");
+
+        // 崩溃自愈检查
+        NSString *p = flag_path();
+        if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
+            gSkipEnabled = NO;
+            nlog(@"⚠ 检测到上次跳过广告后异常退出，本次进入安全模式（正常展示广告）");
+            nlog(@"  删除 Documents/noad_trying 可重新尝试跳过");
+        }
 
         patch_all_gates();
 
-        // 1) WindMill 激励视频：OC 底层类
-        Class windRV = NSClassFromString(@"WindRewardVideoAd");
-        if (windRV) {
-            nlog(@"--- WindRewardVideoAd ---");
-            swizzle(windRV, @"initWithRequest:", (IMP)hook_wind_init, &g_wind_init);
-            swizzle(windRV, @"loadAdData", (IMP)hook_wind_load, &g_wind_load);
-            swizzle(windRV, @"showAdFromRootViewController:options:",
-                    (IMP)hook_wind_show, &g_wind_show);
-        } else {
-            nlog(@"!! WindRewardVideoAd 未找到");
-        }
-
-        // 2) WindMill 激励视频：Swift 封装类
         Class swiftRV = NSClassFromString(@"_TtC11WindMillSDK21WindMillRewardVideoAd");
         if (swiftRV) {
-            nlog(@"--- WindMillRewardVideoAd (Swift) ---");
-            swizzle(swiftRV, @"initWithRequest:", (IMP)hook_swift_init, &g_swift_init);
-            swizzle(swiftRV, @"loadAdData", (IMP)hook_swift_load, &g_swift_load);
             swizzle(swiftRV, @"showAdFromRootViewController:options:",
                     (IMP)hook_swift_show, &g_swift_show);
         } else {
-            nlog(@"!! WindMillRewardVideoAd (Swift) 未找到");
+            nlog(@"!! WindMillRewardVideoAd 未找到");
         }
 
-        // 3) delegate bridge：广告生命周期回调
-        Class bridge = NSClassFromString(@"_TtC11WindMillSDK27WindMillRewardVideoAdBridge");
-        if (bridge) {
-            nlog(@"--- WindMillRewardVideoAdBridge ---");
-            swizzle(bridge, @"rewardedVideoAdDidLoad:", (IMP)hook_bridge_didLoad, &g_bridge_didLoad);
-            swizzle(bridge, @"rewardedVideoAdDidClose:", (IMP)hook_bridge_didClose, &g_bridge_didClose);
-            swizzle(bridge, @"rewardedVideoAd:didRewardSuccessWithInfo:",
-                    (IMP)hook_bridge_didReward, &g_bridge_didReward);
-        } else {
-            nlog(@"!! WindMillRewardVideoAdBridge 未找到");
+        Class windRV = NSClassFromString(@"WindRewardVideoAd");
+        if (windRV) {
+            swizzle(windRV, @"showAdFromRootViewController:options:",
+                    (IMP)hook_wind_show, &g_wind_show);
         }
 
-        // 4) 终极兜底
-        Class vcc = NSClassFromString(@"UIViewController");
-        SEL ps = NSSelectorFromString(@"presentViewController:animated:completion:");
-        Method pm = class_getInstanceMethod(vcc, ps);
-        if (pm) {
-            g_present = method_getImplementation(pm);
-            method_setImplementation(pm, (IMP)hook_present);
-            nlog(@"  ✓ presentViewController 兜底钩子");
-        }
-
-        // 5) 开屏
         Class splash = NSClassFromString(@"_TtC6Player20SplashViewController");
         if (splash) {
             swizzle(splash, @"viewDidAppear:", (IMP)hook_viewDidAppear, (IMP *)&orig_viewDidAppear);
         }
 
-        nlog(@"===== NoAd v6 ready =====");
+        nlog(@"===== NoAd v7 ready =====");
     }
 }
