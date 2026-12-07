@@ -31,6 +31,7 @@
 #import <stdint.h>
 
 #define LOG_TAG @"[NoAd]"
+#define NOAD_VER @"v11"
 
 static const uint64_t kGates[] = {
     0x100b57c74ULL, 0x100b58458ULL, 0x100b5895cULL, 0x100b59668ULL,
@@ -279,10 +280,8 @@ static void fire_reward(id ad, id bridge) {
         nlog(@"   → didVisible");
         ((void (*)(id, SEL, id))objc_msgSend)(bridge, sVisible, ad);
     }
-    if ([bridge respondsToSelector:sFinish]) {
-        nlog(@"   → didPlayFinish(nil)");
-        ((void (*)(id, SEL, id, id))objc_msgSend)(bridge, sFinish, ad, nil);
-    }
+    // didPlayFinish 跳过：v10 崩在这一步（bridge 内部会读广告的播放状态，
+    // 伪造场景下该状态不存在）。reward 才是解锁信号，这一步对解锁无用。
     if ([bridge respondsToSelector:sReward]) {
         id info = make_reward_info();
         nlog(@"   → didRewardSuccess(info=%p)", info);
@@ -321,7 +320,9 @@ static NSString *flag_path(void) {
 
 static void flag_set(void) {
     NSString *p = flag_path();
-    if (p) [[NSFileManager defaultManager] createFileAtPath:p contents:[NSData data] attributes:nil];
+    if (p) {
+        [NOAD_VER writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
 }
 
 static void flag_clear(void) {
@@ -475,13 +476,21 @@ static void hook_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void NoAdInit(void) {
     @autoreleasepool {
-        nlog(@"===== NoAd v10 loaded =====");
+        nlog(@"===== NoAd v11 loaded =====");
 
         NSString *p = flag_path();
         if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
-            gSkipEnabled = NO;
-            nlog(@"⚠ 上次跳过后异常退出 → 安全模式（正常展示广告）");
-            nlog(@"  删掉 Documents/noad_trying 可重新尝试");
+            // 标记里带版本号：旧版本崩了留下的标记不阻塞新版本
+            NSString *mark = [NSString stringWithContentsOfFile:p
+                                                      encoding:NSUTF8StringEncoding error:NULL];
+            if (mark && [mark isEqualToString:NOAD_VER]) {
+                gSkipEnabled = NO;
+                nlog(@"⚠ 上次跳过后异常退出 → 安全模式（正常展示广告）");
+                nlog(@"  删掉 Documents/noad_trying 可重新尝试");
+            } else {
+                nlog(@"旧版本标记（%@），自动作废", mark ?: @"空");
+                [[NSFileManager defaultManager] removeItemAtPath:p error:NULL];
+            }
         }
 
         patch_all_gates();
@@ -546,6 +555,6 @@ static void NoAdInit(void) {
             swizzle(vcc, @"presentViewController:animated:completion:", (IMP)hook_present, &g_present);
         }
 
-        nlog(@"===== NoAd v10 ready =====");
+        nlog(@"===== NoAd v11 ready =====");
     }
 }
