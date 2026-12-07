@@ -150,25 +150,32 @@ static id cache_last(void) {
     return gBrCache[i];
 }
 
-// 从 ad 对象上找 delegate：selector → KVC → ivar 扫描 → 缓存
+// 最近一次 didLoad 的 bridge（strong 持有，避免悬空）
+static id gLastBridge;
+
+// 只有同时实现 didRewardSuccess + didClose 的才算真 delegate
+// （v8 日志证明 WindMillRewardVideoAd.delegate 返回的是 BazyAdxRewardedAd 这类
+//  广告平台适配器，它不响应任何回调，必须用 WindMillRewardVideoAdBridge）
+static BOOL is_valid_bridge(id b) {
+    if (!b) return NO;
+    SEL sReward = NSSelectorFromString(@"rewardedVideoAd:didRewardSuccessWithInfo:");
+    SEL sClose  = NSSelectorFromString(@"rewardedVideoAdDidClose:");
+    return [b respondsToSelector:sReward] && [b respondsToSelector:sClose];
+}
+
+// 从 ad 对象上找 delegate：缓存 → 最近 bridge → ivar 扫描 → selector，全部过 valid 检查
 static id find_delegate(id ad) {
     if (!ad) return nil;
 
-    SEL dsel = NSSelectorFromString(@"delegate");
-    if ([ad respondsToSelector:dsel]) {
-        id d = ((id (*)(id, SEL))objc_msgSend)(ad, dsel);
-        if (d) { nlog(@"   delegate via selector"); return d; }
+    id c = cache_get(ad);
+    if (is_valid_bridge(c)) { nlog(@"   bridge via cache %p", c); return c; }
+
+    if (is_valid_bridge(gLastBridge)) {
+        nlog(@"   bridge via last %p", gLastBridge);
+        return gLastBridge;
     }
 
-    @try {
-        id d = [ad valueForKey:@"delegate"];
-        if (d) { nlog(@"   delegate via KVC"); return d; }
-    } @catch (__unused NSException *e) {}
-
-    id cached = cache_get(ad);
-    if (cached) { nlog(@"   delegate via cache"); return cached; }
-
-    // 最后手段：ivar 扫描，找名字含 delegate / listener 的对象
+    // ivar 扫描，找名字含 delegate / listener 的对象
     Class cls = object_getClass(ad);
     unsigned int n = 0;
     Ivar *ivars = class_copyIvarList(cls, &n);
@@ -180,28 +187,47 @@ static id find_delegate(id ad) {
               strstr(nm, "listener") || strstr(nm, "Listener"))) continue;
         @try {
             id v = object_getIvar(ad, ivars[i]);
-            if (v) { found = v; nlog(@"   delegate via ivar %s", nm); break; }
+            if (is_valid_bridge(v)) { found = v; nlog(@"   bridge via ivar %s", nm); break; }
         } @catch (__unused NSException *e) {}
     }
     if (ivars) free(ivars);
     if (found) return found;
 
-    nlog(@"   delegate 未找到，回退最近缓存");
-    return cache_last();
+    // 最后才试 selector（可能是 adapter，需要 valid 检查过滤）
+    SEL dsel = NSSelectorFromString(@"delegate");
+    if ([ad respondsToSelector:dsel]) {
+        id d = ((id (*)(id, SEL))objc_msgSend)(ad, dsel);
+        if (is_valid_bridge(d)) { nlog(@"   bridge via selector %p", d); return d; }
+        nlog(@"   selector 返回 %@ 不是 bridge，丢弃", d ? NSStringFromClass([d class]) : @"nil");
+    }
+
+    @try {
+        id d = [ad valueForKey:@"delegate"];
+        if (is_valid_bridge(d)) { nlog(@"   bridge via KVC %p", d); return d; }
+    } @catch (__unused NSException *e) {}
+
+    nlog(@"   !! 没有可用的 bridge");
+    return nil;
 }
 
 #pragma mark - 伪造回调
 
 static void fire_reward(id ad, id bridge) {
     if (!bridge) { nlog(@"   !! bridge 为 nil，无法回调"); return; }
-
-    // 2 秒内只解锁一次，防止 show 与 present 两条路径重复触发
-    static NSTimeInterval lastFire = 0;
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - lastFire < 2.0) {
-        nlog(@"   2s 内已解锁过，跳过重复回调");
+    if (!is_valid_bridge(bridge)) {
+        nlog(@"   !! %@ 不是有效 bridge，放弃", NSStringFromClass([bridge class]));
         return;
     }
+
+    // 同一个广告对象 2 秒内只解锁一次；不同广告各自独立
+    static __unsafe_unretained id lastAd;
+    static NSTimeInterval lastFire = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (ad == lastAd && now - lastFire < 2.0) {
+        nlog(@"   同一广告 2s 内已解锁，跳过");
+        return;
+    }
+    lastAd = ad;
     lastFire = now;
 
     SEL sVisible = NSSelectorFromString(@"rewardedVideoAdDidVisible:");
@@ -277,6 +303,7 @@ static id gCurrentAd;
 
 // bridge.rewardedVideoAdDidLoad:  —— 缓存 ad -> bridge
 static void hook_bridge_load(id self, SEL _cmd, id ad) {
+    gLastBridge = self;
     cache_put(ad, self);
     nlog(@"▶ bridge_didLoad  ad=%p bridge=%p", ad, self);
     if (g_bridge_load) ((void (*)(id, SEL, id))g_bridge_load)(self, _cmd, ad);
@@ -293,7 +320,7 @@ static void hook_bridge_close(id self, SEL _cmd, id ad) {
 }
 
 static void hook_swift_show(id self, SEL _cmd, id vc, id opts) {
-    nlog(@"▶ swift_show  %@", NSStringFromClass([self class]));
+    nlog(@"▶ swift_show  %@  ad=%p", NSStringFromClass([self class]), self);
 
     gCurrentAd = self;
     id bridge = find_delegate(self);
@@ -409,7 +436,7 @@ static void hook_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void NoAdInit(void) {
     @autoreleasepool {
-        nlog(@"===== NoAd v8 loaded =====");
+        nlog(@"===== NoAd v9 loaded =====");
 
         NSString *p = flag_path();
         if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
@@ -480,6 +507,6 @@ static void NoAdInit(void) {
             swizzle(vcc, @"presentViewController:animated:completion:", (IMP)hook_present, &g_present);
         }
 
-        nlog(@"===== NoAd v8 ready =====");
+        nlog(@"===== NoAd v9 ready =====");
     }
 }
