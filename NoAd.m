@@ -212,6 +212,37 @@ static id find_delegate(id ad) {
 
 #pragma mark - 伪造回调
 
+// WindMillRewardInfo 是 Swift 类，属性 isCompeltedView（SDK 自己拼错，少个 e）
+// 表示「是否完整看完」。App 的 listener 大概率靠它判断，传 nil 会直接 return。
+static id make_reward_info(void) {
+    static Class infoCls = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        infoCls = NSClassFromString(@"_TtC11WindMillSDK18WindMillRewardInfo");
+        if (!infoCls) infoCls = NSClassFromString(@"WindMillRewardInfo");
+    });
+    if (!infoCls) { nlog(@"   !! WindMillRewardInfo 类未找到"); return nil; }
+
+    id info = nil;
+    @try { info = [[infoCls alloc] init]; }
+    @catch (NSException *e) { nlog(@"   !! info init 失败: %@", e.reason); return nil; }
+    if (!info) return nil;
+
+    @try {
+        SEL s = NSSelectorFromString(@"setIsCompeltedView:");
+        if ([info respondsToSelector:s]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(info, s, YES);
+            nlog(@"   构造 info %p  isCompeltedView=YES", info);
+        } else {
+            [info setValue:@YES forKey:@"isCompeltedView"];
+            nlog(@"   构造 info %p  KVC isCompeltedView=YES", info);
+        }
+    } @catch (NSException *e) {
+        nlog(@"   !! 设置 isCompeltedView 失败: %@", e.reason);
+    }
+    return info;
+}
+
 static void fire_reward(id ad, id bridge) {
     if (!bridge) { nlog(@"   !! bridge 为 nil，无法回调"); return; }
     if (!is_valid_bridge(bridge)) {
@@ -237,6 +268,13 @@ static void fire_reward(id ad, id bridge) {
 
     nlog(@"   目标 bridge = %@", NSStringFromClass([bridge class]));
 
+    // 诊断：App listener 可能检查广告是否就绪
+    SEL sReady = NSSelectorFromString(@"isAdReady");
+    if ([ad respondsToSelector:sReady]) {
+        BOOL r = ((BOOL (*)(id, SEL))objc_msgSend)(ad, sReady);
+        nlog(@"   ad.isAdReady = %d", r);
+    }
+
     if ([bridge respondsToSelector:sVisible]) {
         nlog(@"   → didVisible");
         ((void (*)(id, SEL, id))objc_msgSend)(bridge, sVisible, ad);
@@ -246,8 +284,9 @@ static void fire_reward(id ad, id bridge) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(bridge, sFinish, ad, nil);
     }
     if ([bridge respondsToSelector:sReward]) {
-        nlog(@"   → didRewardSuccess(info=nil)");
-        ((void (*)(id, SEL, id, id))objc_msgSend)(bridge, sReward, ad, nil);
+        id info = make_reward_info();
+        nlog(@"   → didRewardSuccess(info=%p)", info);
+        ((void (*)(id, SEL, id, id))objc_msgSend)(bridge, sReward, ad, info);
     }
     if ([bridge respondsToSelector:sClose]) {
         nlog(@"   → didClose");
@@ -436,7 +475,7 @@ static void hook_viewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void NoAdInit(void) {
     @autoreleasepool {
-        nlog(@"===== NoAd v9 loaded =====");
+        nlog(@"===== NoAd v10 loaded =====");
 
         NSString *p = flag_path();
         if (p && [[NSFileManager defaultManager] fileExistsAtPath:p]) {
@@ -507,6 +546,6 @@ static void NoAdInit(void) {
             swizzle(vcc, @"presentViewController:animated:completion:", (IMP)hook_present, &g_present);
         }
 
-        nlog(@"===== NoAd v9 ready =====");
+        nlog(@"===== NoAd v10 ready =====");
     }
 }
