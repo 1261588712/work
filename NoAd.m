@@ -30,7 +30,7 @@
 #import <stdint.h>
 
 #define LOG_TAG  @"[NoAd]"
-#define NOAD_VER @"v12"
+#define NOAD_VER @"v13"
 
 #pragma mark - 日志
 
@@ -160,6 +160,69 @@ static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
     }
 }
 
+#pragma mark - 播放链路诊断
+
+// 详情页播放按钮
+static IMP g_play_tapped = NULL;
+
+static void hook_play_tapped(id self, SEL _cmd) {
+    nlog(@"> playTapped 被点击（详情页）");
+    if (g_play_tapped) ((void (*)(id, SEL))g_play_tapped)(self, _cmd);
+}
+
+// 播放器控制器出现 = 播放链路真正走通
+static IMP g_player_viewdidload = NULL;
+
+static void hook_player_viewdidload(id self, SEL _cmd) {
+    nlog(@"> PlayerViewController.viewDidLoad  —— 播放器已创建");
+    if (g_player_viewdidload) ((void (*)(id, SEL))g_player_viewdidload)(self, _cmd);
+}
+
+static IMP g_player_appear = NULL;
+
+static void hook_player_appear(id self, SEL _cmd, BOOL animated) {
+    nlog(@"> PlayerViewController.viewDidAppear  —— 播放器已上屏");
+    if (g_player_appear) ((void (*)(id, SEL, BOOL))g_player_appear)(self, _cmd, animated);
+}
+
+static IMP g_player_dealloc = NULL;
+
+static void hook_player_dealloc(id self, SEL _cmd) {
+    nlog(@"> PlayerViewController.dealloc  —— 播放器已销毁");
+    if (g_player_dealloc) ((void (*)(id, SEL))g_player_dealloc)(self, _cmd);
+}
+
+// 网络请求：只记 /resolve 与广告相关的
+static IMP g_task_request = NULL;
+
+static void hook_task_request(id self, SEL _cmd, NSURLRequest *req) {
+    @try {
+        NSString *u = req.URL.absoluteString ?: @"";
+        if ([u containsString:@"/resolve"] || [u containsString:@"/ad"] ||
+            [u containsString:@"reward"] || [u containsString:@"unlock"]) {
+            nlog(@"> 请求 %@ %@", req.HTTPMethod ?: @"GET", u);
+        }
+    } @catch (__unused NSException *e) {}
+    if (g_task_request) ((id (*)(id, SEL, NSURLRequest *))g_task_request)(self, _cmd, req);
+}
+
+// 播放地址解析结果（POST 响应体不含明文，只记状态码）
+static IMP g_task_request_cb = NULL;
+
+static id hook_task_request_cb(id self, SEL _cmd, NSURLRequest *req, id handler) {
+    @try {
+        NSString *u = req.URL.absoluteString ?: @"";
+        if ([u containsString:@"/resolve"] || [u containsString:@"/ad"] ||
+            [u containsString:@"reward"] || [u containsString:@"unlock"]) {
+            nlog(@"> 请求(cb) %@ %@", req.HTTPMethod ?: @"GET", u);
+        }
+    } @catch (__unused NSException *e) {}
+    if (g_task_request_cb) {
+        return ((id (*)(id, SEL, NSURLRequest *, id))g_task_request_cb)(self, _cmd, req, handler);
+    }
+    return nil;
+}
+
 #pragma mark - 安装
 
 static void swizzle(Class cls, SEL sel, IMP newImp, IMP *origOut) {
@@ -200,6 +263,50 @@ static void noad_init(void) {
         // 诊断
         Class wm = NSClassFromString(@"_TtC11WindMillSDK21WindMillRewardVideoAd");
         swizzle(wm, @selector(showAdFromRootViewController:options:), (IMP)hook_wind_show, &g_wind_show);
+
+        // 播放链路
+        Class poster = NSClassFromString(@"_TtC6Player29PosterVideoInfoViewController");
+        if (!poster) {
+            unsigned int n = 0;
+            Class *all = objc_copyClassList(&n);
+            for (unsigned int i = 0; i < n; i++) {
+                const char *nm = class_getName(all[i]);
+                if (nm && strstr(nm, "PosterVideoInfoViewController")) { poster = all[i]; break; }
+            }
+            if (all) free(all);
+        }
+        swizzle(poster, NSSelectorFromString(@"playTapped"), (IMP)hook_play_tapped, &g_play_tapped);
+
+        Class player = NSClassFromString(@"_TtC6Player20PlayerViewController");
+        if (!player) {
+            unsigned int n = 0;
+            Class *all = objc_copyClassList(&n);
+            for (unsigned int i = 0; i < n; i++) {
+                const char *nm = class_getName(all[i]);
+                if (nm && strstr(nm, "PlayerViewController")) { player = all[i]; break; }
+            }
+            if (all) free(all);
+        }
+        swizzle(player, @selector(viewDidLoad), (IMP)hook_player_viewdidload, &g_player_viewdidload);
+        swizzle(player, @selector(viewDidAppear:), (IMP)hook_player_appear, &g_player_appear);
+        swizzle(player, @selector(dealloc), (IMP)hook_player_dealloc, &g_player_dealloc);
+
+        // 网络
+        Class sess = NSClassFromString(@"NSURLSession");
+        if (sess) {
+            Method m1 = class_getInstanceMethod(sess, @selector(dataTaskWithRequest:completionHandler:));
+            if (m1) {
+                g_task_request_cb = method_getImplementation(m1);
+                method_setImplementation(m1, (IMP)hook_task_request_cb);
+                nlog(@"+ NSURLSession dataTaskWithRequest:completionHandler:");
+            }
+            Method m2 = class_getInstanceMethod(sess, @selector(dataTaskWithRequest:));
+            if (m2) {
+                g_task_request = method_getImplementation(m2);
+                method_setImplementation(m2, (IMP)hook_task_request);
+                nlog(@"+ NSURLSession dataTaskWithRequest:");
+            }
+        }
 
         nlog(@"===== NoAd %@ ready =====", NOAD_VER);
     }
