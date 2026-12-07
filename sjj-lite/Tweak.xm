@@ -92,6 +92,9 @@ static void PSInstallProfileButton(UIViewController *vc) {
 #pragma mark - 启动
 
 %ctor {
+    // 修复 rootless 下卡开屏：把初始化延后到主队列空闲时，
+    // 避免在 App 启动关键路径上做 IO / 通知注册。
+    dispatch_async(dispatch_get_main_queue(), ^{
     @autoreleasepool {
         NSBundle *main = [NSBundle mainBundle];
         NSString *bid = main.bundleIdentifier ?: @"";
@@ -149,4 +152,5 @@ static void PSInstallProfileButton(UIViewController *vc) {
             [[NSNotificationCenter defaultCenter] postNotificationName:@"PSProfileChanged" object:nil];
         }];
     }
+    });
 }
