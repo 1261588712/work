@@ -13,8 +13,12 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential fakeroot rsync curl perl zip git libxml2 libtinfo6
+          for p in build-essential fakeroot rsync curl perl zip unzip git make patch xz-utils \
+                   libxml2-utils libtinfo6 libncurses6; do
+            sudo apt-get install -y "$p" || echo "skip $p"
+          done
           sudo update-alternatives --set fakeroot /usr/bin/fakeroot-sysv || true
+          which fakeroot make clang || true
 
       - name: Setup Theos
         run: |
