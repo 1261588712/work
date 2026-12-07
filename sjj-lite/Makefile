@@ -2,6 +2,9 @@ ARCHS = arm64 arm64e
 TARGET = iphone:clang:latest:15.0
 INSTALL_TARGET_PROCESSES = Aweme
 
+# Theos 默认找小写 layout/，Linux 大小写敏感，显式指向大写 Layout/
+THEOS_LAYOUT_DIR_NAME = Layout
+
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = sjjlite
