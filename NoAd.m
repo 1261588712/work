@@ -1,25 +1,22 @@
-// NoAd v12 —— 静态补丁 + 运行时双保险
+// NoAd v14 —— 极简 + 崩溃步进记录
 //
-// 核心变更（v12）：放弃伪造 bridge 回调。
-//   v9/v10/v11 证明 bridge 的每个回调内部都会解包真实播放器状态，
-//   伪造场景下该状态不存在，崩在哪个回调纯属随机。
+// 教训：
+//   v13 编译失败（ARC 禁止 @selector(dealloc)），
+//   且 v13 里 hook dealloc / NSURLSession 属于高危动作：
+//   若目标类没有自己实现该方法，class_getInstanceMethod 会返回父类的 Method，
+//   method_setImplementation 就会把 NSObject/UIViewController 的实现全局替换掉 ——
+//   全进程所有对象都会走进我们的 hook，必崩。
 //
-// 改为直接打掉播放主体里的 needAd 判定分支：
-//
-//   0x1001d3450:  ldrb  w8, [x19, x8]      ; w8 = self.needAd
-//   0x1001d3454:  cmp   w8, #1
-//   0x1001d3458:  b.eq  #0x1001d3808       ; needAd==1 -> mov w0,#1 / bl 广告 / ret
-//   0x1001d345c:  ...                       ; 正常播放路径
-//
-//   把 b.eq 改成 nop，needAd==1 时也直接走正常播放。
-//   广告流程 0x1001d4338 的 4 个调用点全部是 "调用后立即 return"，
-//   所以只要不走这个分支，就不会有任何广告对象被创建。
-//
-// IPA 里已经静态改好；dylib 启动时再改一次，防止静态补丁没生效（双保险）。
-// 开屏广告仍由 SplashViewController 的 viewDidAppear 兜底关闭。
+// v14 因此只做四件事：
+//   1) patch needAd 判定分支（0x1001d3458 b.eq -> nop）
+//   2) 开屏 SplashViewController 兜底关闭
+//   3) 广告/播放链路埋点（全部带「方法归属」校验，绝不动父类）
+//   4) 崩溃步进记录：把最后走到的一步写进 Documents/noad_step，
+//      下次启动第一屏就能看到上次死在哪儿，不用再靠录屏猜。
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <mach/mach.h>
@@ -30,7 +27,7 @@
 #import <stdint.h>
 
 #define LOG_TAG  @"[NoAd]"
-#define NOAD_VER @"v13"
+#define NOAD_VER @"v14"
 
 #pragma mark - 日志
 
@@ -67,6 +64,42 @@ static void nlog(NSString *fmt, ...) {
         [fh closeFile];
     }
     [gLogLock unlock];
+}
+
+#pragma mark - 崩溃步进记录
+
+static NSString *step_path(void) {
+    NSArray *dirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (!dirs.count) return nil;
+    return [dirs[0] stringByAppendingPathComponent:@"noad_step"];
+}
+
+// 只写当前这一步，不 append —— 覆盖写，内容永远是最新落点
+static void step_write(const char *tag) {
+    NSString *p = step_path();
+    if (!p) return;
+    NSString *s = [NSString stringWithFormat:@"%@|%s", NOAD_VER, tag];
+    [s writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+}
+
+static void step_report_and_reset(void) {
+    NSString *p = step_path();
+    if (!p) return;
+    NSString *prev = [NSString stringWithContentsOfFile:p
+                                               encoding:NSUTF8StringEncoding
+                                                  error:NULL];
+    prev = [prev stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (prev.length) {
+        NSArray *parts = [prev componentsSeparatedByString:@"|"];
+        NSString *ver = parts.count > 0 ? parts[0] : @"?";
+        NSString *tag = parts.count > 1 ? parts[1] : @"?";
+        if ([ver isEqualToString:NOAD_VER]) {
+            nlog(@"=== 上次运行停在: %@   (如果这不是你主动退出，说明崩在这一步之后) ===", tag);
+        } else {
+            nlog(@"=== 旧版本(%@)留下的步进: %@，忽略 ===", ver, tag);
+        }
+    }
+    step_write("loaded");
 }
 
 #pragma mark - 运行时二进制补丁
@@ -122,111 +155,31 @@ static void patch_need_ad(void) {
     nlog(@"+ 0x%llx 0x%08x -> 0x%08x  needAd 判定已短路", PATCH_VA, cur, *p);
 }
 
-#pragma mark - 开屏广告
+#pragma mark - 安全 swizzle（禁止污染父类）
 
-static IMP g_splash_appear = NULL;
-
-static void hook_splash_appear(id self, SEL _cmd, BOOL animated) {
-    nlog(@"> SplashViewController.viewDidAppear -> 0.15s 后关闭");
-
-    if (g_splash_appear) {
-        ((void (*)(id, SEL, BOOL))g_splash_appear)(self, _cmd, animated);
+// 只有方法真正定义在该类自己的方法列表里才允许替换。
+// 否则 class_getInstanceMethod 拿到的是父类 Method，一改就影响全进程。
+static BOOL method_owned_by(Class cls, SEL sel) {
+    unsigned int n = 0;
+    Method *list = class_copyMethodList(cls, &n);
+    BOOL found = NO;
+    for (unsigned int i = 0; i < n; i++) {
+        if (method_getName(list[i]) == sel) { found = YES; break; }
     }
-
-    __weak id ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        id s = ws;
-        if (!s) return;
-        SEL closeSel = NSSelectorFromString(@"splashAdDidClose");
-        if ([s respondsToSelector:closeSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(s, closeSel);
-            nlog(@"   已调用 splashAdDidClose");
-        } else {
-            nlog(@"   !! SplashViewController 不响应 splashAdDidClose");
-        }
-    });
+    if (list) free(list);
+    return found;
 }
 
-#pragma mark - 激励视频诊断（只记录，不拦截）
-
-static IMP g_wind_show = NULL;
-
-static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
-    nlog(@"> 激励视频仍被触发 %@ —— 说明还有别的入口没堵住",
-         NSStringFromClass([self class]));
-    if (g_wind_show) {
-        ((void (*)(id, SEL, id, id))g_wind_show)(self, _cmd, vc, opts);
+static void swizzle_own(Class cls, SEL sel, IMP newImp, IMP *origOut, const char *note) {
+    if (!cls) {
+        nlog(@"x 类不存在: %s", note);
+        return;
     }
-}
-
-#pragma mark - 播放链路诊断
-
-// 详情页播放按钮
-static IMP g_play_tapped = NULL;
-
-static void hook_play_tapped(id self, SEL _cmd) {
-    nlog(@"> playTapped 被点击（详情页）");
-    if (g_play_tapped) ((void (*)(id, SEL))g_play_tapped)(self, _cmd);
-}
-
-// 播放器控制器出现 = 播放链路真正走通
-static IMP g_player_viewdidload = NULL;
-
-static void hook_player_viewdidload(id self, SEL _cmd) {
-    nlog(@"> PlayerViewController.viewDidLoad  —— 播放器已创建");
-    if (g_player_viewdidload) ((void (*)(id, SEL))g_player_viewdidload)(self, _cmd);
-}
-
-static IMP g_player_appear = NULL;
-
-static void hook_player_appear(id self, SEL _cmd, BOOL animated) {
-    nlog(@"> PlayerViewController.viewDidAppear  —— 播放器已上屏");
-    if (g_player_appear) ((void (*)(id, SEL, BOOL))g_player_appear)(self, _cmd, animated);
-}
-
-static IMP g_player_dealloc = NULL;
-
-static void hook_player_dealloc(id self, SEL _cmd) {
-    nlog(@"> PlayerViewController.dealloc  —— 播放器已销毁");
-    if (g_player_dealloc) ((void (*)(id, SEL))g_player_dealloc)(self, _cmd);
-}
-
-// 网络请求：只记 /resolve 与广告相关的
-static IMP g_task_request = NULL;
-
-static void hook_task_request(id self, SEL _cmd, NSURLRequest *req) {
-    @try {
-        NSString *u = req.URL.absoluteString ?: @"";
-        if ([u containsString:@"/resolve"] || [u containsString:@"/ad"] ||
-            [u containsString:@"reward"] || [u containsString:@"unlock"]) {
-            nlog(@"> 请求 %@ %@", req.HTTPMethod ?: @"GET", u);
-        }
-    } @catch (__unused NSException *e) {}
-    if (g_task_request) ((id (*)(id, SEL, NSURLRequest *))g_task_request)(self, _cmd, req);
-}
-
-// 播放地址解析结果（POST 响应体不含明文，只记状态码）
-static IMP g_task_request_cb = NULL;
-
-static id hook_task_request_cb(id self, SEL _cmd, NSURLRequest *req, id handler) {
-    @try {
-        NSString *u = req.URL.absoluteString ?: @"";
-        if ([u containsString:@"/resolve"] || [u containsString:@"/ad"] ||
-            [u containsString:@"reward"] || [u containsString:@"unlock"]) {
-            nlog(@"> 请求(cb) %@ %@", req.HTTPMethod ?: @"GET", u);
-        }
-    } @catch (__unused NSException *e) {}
-    if (g_task_request_cb) {
-        return ((id (*)(id, SEL, NSURLRequest *, id))g_task_request_cb)(self, _cmd, req, handler);
+    if (!method_owned_by(cls, sel)) {
+        nlog(@"- %@ 未自定义 %@（继承自父类，跳过以免污染）",
+             NSStringFromClass(cls), NSStringFromSelector(sel));
+        return;
     }
-    return nil;
-}
-
-#pragma mark - 安装
-
-static void swizzle(Class cls, SEL sel, IMP newImp, IMP *origOut) {
-    if (!cls) return;
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) {
         nlog(@"x %@ 没有方法 %@", NSStringFromClass(cls), NSStringFromSelector(sel));
@@ -237,77 +190,107 @@ static void swizzle(Class cls, SEL sel, IMP newImp, IMP *origOut) {
     nlog(@"+ %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
 }
 
+static Class find_class(const char *needle) {
+    unsigned int n = 0;
+    Class *all = objc_copyClassList(&n);
+    Class found = Nil;
+    for (unsigned int i = 0; i < n; i++) {
+        const char *nm = class_getName(all[i]);
+        if (nm && strstr(nm, needle)) { found = all[i]; break; }
+    }
+    if (all) free(all);
+    return found;
+}
+
+#pragma mark - 埋点
+
+static IMP g_splash_appear = NULL;
+
+static void hook_splash_appear(id self, SEL _cmd, BOOL animated) {
+    step_write("splashAppear");
+    nlog(@"> SplashViewController.viewDidAppear -> 0.15s 后关闭");
+    if (g_splash_appear) ((void (*)(id, SEL, BOOL))g_splash_appear)(self, _cmd, animated);
+
+    __weak id ws = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        id s = ws;
+        if (!s) return;
+        SEL closeSel = NSSelectorFromString(@"splashAdDidClose");
+        if ([s respondsToSelector:closeSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(s, closeSel);
+            nlog(@"   已调用 splashAdDidClose");
+        }
+    });
+}
+
+static IMP g_wind_show = NULL;
+
+static void hook_wind_show(id self, SEL _cmd, id vc, id opts) {
+    step_write("windShow");
+    nlog(@"> 激励视频仍被触发 %@ —— 还有入口没堵住", NSStringFromClass([self class]));
+    if (g_wind_show) ((void (*)(id, SEL, id, id))g_wind_show)(self, _cmd, vc, opts);
+}
+
+static IMP g_play_tapped = NULL;
+
+static void hook_play_tapped(id self, SEL _cmd) {
+    step_write("playTapped");
+    nlog(@"> playTapped 被点击（详情页播放按钮）");
+    if (g_play_tapped) ((void (*)(id, SEL))g_play_tapped)(self, _cmd);
+}
+
+static IMP g_player_appear = NULL;
+
+static void hook_player_appear(id self, SEL _cmd, BOOL animated) {
+    step_write("playerAppear");
+    nlog(@"> PlayerViewController.viewDidAppear —— 播放器已上屏");
+    if (g_player_appear) ((void (*)(id, SEL, BOOL))g_player_appear)(self, _cmd, animated);
+}
+
+static IMP g_avplay = NULL;
+
+static void hook_avplay(id self, SEL _cmd) {
+    step_write("avplayerPlay");
+    nlog(@"> AVPlayer.play —— 开始播放");
+    if (g_avplay) ((void (*)(id, SEL))g_avplay)(self, _cmd);
+}
+
+#pragma mark - 安装
+
 __attribute__((constructor))
 static void noad_init(void) {
     @autoreleasepool {
         nlog(@"===== NoAd %@ loaded =====", NOAD_VER);
 
+        step_report_and_reset();
+
         patch_need_ad();
+        step_write("patched");
 
-        // 开屏
         Class splash = NSClassFromString(@"Player.SplashViewController");
-        if (!splash) {
-            unsigned int n = 0;
-            Class *all = objc_copyClassList(&n);
-            for (unsigned int i = 0; i < n; i++) {
-                const char *nm = class_getName(all[i]);
-                if (nm && strstr(nm, "SplashViewController")) {
-                    splash = all[i];
-                    break;
-                }
-            }
-            if (all) free(all);
-        }
-        swizzle(splash, @selector(viewDidAppear:), (IMP)hook_splash_appear, &g_splash_appear);
+        if (!splash) splash = find_class("SplashViewController");
+        swizzle_own(splash, @selector(viewDidAppear:), (IMP)hook_splash_appear,
+                    &g_splash_appear, "splash");
 
-        // 诊断
         Class wm = NSClassFromString(@"_TtC11WindMillSDK21WindMillRewardVideoAd");
-        swizzle(wm, @selector(showAdFromRootViewController:options:), (IMP)hook_wind_show, &g_wind_show);
+        if (!wm) wm = find_class("WindMillRewardVideoAd");
+        swizzle_own(wm, @selector(showAdFromRootViewController:options:), (IMP)hook_wind_show,
+                    &g_wind_show, "rewardAd");
 
-        // 播放链路
         Class poster = NSClassFromString(@"_TtC6Player29PosterVideoInfoViewController");
-        if (!poster) {
-            unsigned int n = 0;
-            Class *all = objc_copyClassList(&n);
-            for (unsigned int i = 0; i < n; i++) {
-                const char *nm = class_getName(all[i]);
-                if (nm && strstr(nm, "PosterVideoInfoViewController")) { poster = all[i]; break; }
-            }
-            if (all) free(all);
-        }
-        swizzle(poster, NSSelectorFromString(@"playTapped"), (IMP)hook_play_tapped, &g_play_tapped);
+        if (!poster) poster = find_class("PosterVideoInfoViewController");
+        swizzle_own(poster, NSSelectorFromString(@"playTapped"), (IMP)hook_play_tapped,
+                    &g_play_tapped, "poster");
 
         Class player = NSClassFromString(@"_TtC6Player20PlayerViewController");
-        if (!player) {
-            unsigned int n = 0;
-            Class *all = objc_copyClassList(&n);
-            for (unsigned int i = 0; i < n; i++) {
-                const char *nm = class_getName(all[i]);
-                if (nm && strstr(nm, "PlayerViewController")) { player = all[i]; break; }
-            }
-            if (all) free(all);
-        }
-        swizzle(player, @selector(viewDidLoad), (IMP)hook_player_viewdidload, &g_player_viewdidload);
-        swizzle(player, @selector(viewDidAppear:), (IMP)hook_player_appear, &g_player_appear);
-        swizzle(player, @selector(dealloc), (IMP)hook_player_dealloc, &g_player_dealloc);
+        if (!player) player = find_class("PlayerViewController");
+        swizzle_own(player, @selector(viewDidAppear:), (IMP)hook_player_appear,
+                    &g_player_appear, "player");
 
-        // 网络
-        Class sess = NSClassFromString(@"NSURLSession");
-        if (sess) {
-            Method m1 = class_getInstanceMethod(sess, @selector(dataTaskWithRequest:completionHandler:));
-            if (m1) {
-                g_task_request_cb = method_getImplementation(m1);
-                method_setImplementation(m1, (IMP)hook_task_request_cb);
-                nlog(@"+ NSURLSession dataTaskWithRequest:completionHandler:");
-            }
-            Method m2 = class_getInstanceMethod(sess, @selector(dataTaskWithRequest:));
-            if (m2) {
-                g_task_request = method_getImplementation(m2);
-                method_setImplementation(m2, (IMP)hook_task_request);
-                nlog(@"+ NSURLSession dataTaskWithRequest:");
-            }
-        }
+        swizzle_own([AVPlayer class], @selector(play), (IMP)hook_avplay, &g_avplay, "avplay");
 
         nlog(@"===== NoAd %@ ready =====", NOAD_VER);
+        step_write("ready");
     }
 }
