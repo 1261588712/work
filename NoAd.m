@@ -273,7 +273,7 @@ static IMP g_bridge_load = NULL;
 static IMP g_bridge_reward = NULL;
 static IMP g_bridge_close = NULL;
 
-static id gCurrentAd = nil;
+static id gCurrentAd;
 
 // bridge.rewardedVideoAdDidLoad:  —— 缓存 ad -> bridge
 static void hook_bridge_load(id self, SEL _cmd, id ad) {
