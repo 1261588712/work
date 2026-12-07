@@ -39,7 +39,7 @@
                              target:self action:@selector(share)];
     self.navigationItem.rightBarButtonItems = @[refresh, copy];
 
-    if (self.presentingViewController && !self.navigationController.presentingViewController) {
+    if (!self.navigationController || self.navigationController.viewControllers.count <= 1) {
         self.navigationItem.leftBarButtonItem =
             [[UIBarButtonItem alloc] initWithTitle:@"关闭"
                                              style:UIBarButtonItemStylePlain
