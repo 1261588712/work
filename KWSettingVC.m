@@ -5,6 +5,7 @@
 #import "KWSettingVC.h"
 #import "KWStore.h"
 #import "KWRule.h"
+#import "KWSelect.h"
 
 #pragma mark - 编辑页
 
@@ -14,6 +15,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     KWFieldSwitch,
     KWFieldChoice,
     KWFieldNumber,
+    KWFieldUser,        // 会话/联系人选择器
 };
 
 @interface KWField : NSObject
@@ -61,10 +63,10 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
     KWField *f10 = [self f:@"作用范围" key:@"scope" kind:KWFieldChoice
                    choices:@[@"全局", @"指定的人/群", @"仅私聊", @"仅群聊"]];
-    KWField *f11 = [self f:@"指定对象" key:@"includeUsers" kind:KWFieldLongText
-                     hint:@"wxid 或群 id，逗号分隔"];
-    KWField *f12 = [self f:@"排除对象" key:@"excludeUsers" kind:KWFieldLongText
-                     hint:@"wxid 或群 id，逗号分隔"];
+    KWField *f11 = [self f:@"指定对象" key:@"includeUsers" kind:KWFieldUser
+                     hint:@"点此从会话列表勾选"];
+    KWField *f12 = [self f:@"排除对象" key:@"excludeUsers" kind:KWFieldUser
+                     hint:@"点此从会话列表勾选"];
     KWField *f13 = [self f:@"允许自己触发" key:@"allowSelf" kind:KWFieldSwitch hint:nil];
 
     KWField *f14 = [self f:@"限时段" key:@"timeMode" kind:KWFieldSwitch hint:@"关闭=全天"];
@@ -124,6 +126,17 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 }
 
 - (NSString *)detailFor:(KWField *)f {
+    if (f.kind == KWFieldUser) {
+        BOOL isInc = [f.key isEqualToString:@"includeUsers"];
+        NSArray *ids   = isInc ? self.rule.includeUsers   : self.rule.excludeUsers;
+        NSArray *names = isInc ? self.rule.includeNames   : self.rule.excludeNames;
+        if (!ids.count) return @"未选择";
+        NSString *joined = (names.count == ids.count)
+                         ? [names componentsJoinedByString:@"、"]
+                         : [ids componentsJoinedByString:@","];
+        if (joined.length > 26) joined = [[joined substringToIndex:26] stringByAppendingString:@"…"];
+        return [NSString stringWithFormat:@"%lu 个 · %@", (unsigned long)ids.count, joined];
+    }
     if (f.kind == KWFieldChoice) {
         NSInteger idx = 0;
         if ([f.key isEqualToString:@"searchMode"]) idx = self.rule.searchMode;
@@ -151,6 +164,9 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 1) {
         return @"回复内容支持变量：[时间][年][月][日][时][分][秒][星期][网名][备注][关键词][原文]";
+    }
+    if (s == 2) {
+        return @"指定/排除对象点进去即可从微信会话列表勾选，支持群聊与私聊；再点一次可重选或清空。";
     }
     if (s == 3) {
         return @"群内身份取自群资料里的群主与管理员列表，非群聊规则不生效。"
@@ -196,6 +212,12 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     [tv deselectRowAtIndexPath:ip animated:YES];
     KWField *f = _sections[ip.section][ip.row];
     if (f.kind == KWFieldSwitch) return;
+
+    // 指定/排除对象：直接调微信原生的会话多选面板
+    if (f.kind == KWFieldUser && [KWSelect available]) {
+        [self pickUsersFor:f];
+        return;
+    }
 
     if (f.kind == KWFieldChoice) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:f.title
@@ -261,6 +283,53 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
             if (b.count == 2) { self.rule.hour2 = [b[0] integerValue]; self.rule.min2 = [b[1] integerValue]; }
         }
     }
+}
+
+#pragma mark 对象选择
+
+- (void)pickUsersFor:(KWField *)f {
+    BOOL isInc = [f.key isEqualToString:@"includeUsers"];
+    NSArray *curIds   = isInc ? self.rule.includeUsers : self.rule.excludeUsers;
+    NSArray *curNames = isInc ? self.rule.includeNames : self.rule.excludeNames;
+
+    if (!curIds.count) {
+        [self openPickerFor:f];
+        return;
+    }
+
+    NSString *msg = [NSString stringWithFormat:@"已选 %lu 个：%@",
+                     (unsigned long)curIds.count,
+                     (curNames.count == curIds.count ? [curNames componentsJoinedByString:@"、"]
+                                                     : [curIds componentsJoinedByString:@","])];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:f.title
+                                                              message:msg
+                                                       preferredStyle:UIAlertControllerStyleActionSheet];
+    [ac addAction:[UIAlertAction actionWithTitle:@"重新选择" style:UIAlertActionStyleDefault
+                                        handler:^(UIAlertAction *a) { [self openPickerFor:f]; }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
+                                        handler:^(UIAlertAction *a) {
+        if (isInc) { self.rule.includeUsers = @[]; self.rule.includeNames = @[]; }
+        else       { self.rule.excludeUsers = @[]; self.rule.excludeNames = @[]; }
+        [self.tableView reloadData];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)openPickerFor:(KWField *)f {
+    BOOL isInc = [f.key isEqualToString:@"includeUsers"];
+    __weak KWEditVC *weakSelf = self;
+    [KWSelect presentFrom:self
+                onlyGroup:NO
+                 maxCount:200
+                 selected:(isInc ? self.rule.includeUsers : self.rule.excludeUsers)
+                   onDone:^(NSArray<NSString *> *ids, NSArray<NSString *> *names) {
+        KWEditVC *s = weakSelf;
+        if (!s) return;
+        if (isInc) { s.rule.includeUsers = ids; s.rule.includeNames = names; }
+        else       { s.rule.excludeUsers = ids; s.rule.excludeNames = names; }
+        [s.tableView reloadData];
+    }];
 }
 
 - (void)save {

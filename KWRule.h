@@ -54,6 +54,8 @@ typedef NS_ENUM(NSInteger, KWRoleLevel) {
 @property (nonatomic, assign) NSInteger scope;
 @property (nonatomic, copy)   NSArray  *includeUsers;
 @property (nonatomic, copy)   NSArray  *excludeUsers;
+@property (nonatomic, copy)   NSArray  *includeNames;   // 与 includeUsers 一一对应的显示名
+@property (nonatomic, copy)   NSArray  *excludeNames;
 @property (nonatomic, assign) NSInteger adminMode;       // 群内身份过滤
 @property (nonatomic, copy)   NSString *adminReplyText;  // 管理员/群主命中时的专属回复
 @property (nonatomic, assign) BOOL      allowSelf;

@@ -20,6 +20,8 @@
         _scope         = KWScopeAll;
         _includeUsers  = @[];
         _excludeUsers  = @[];
+        _includeNames  = @[];
+        _excludeNames  = @[];
         _adminMode       = KWAdminAny;
         _adminReplyText  = @"";
         _allowSelf     = NO;
@@ -70,6 +72,10 @@
     if ([inc isKindOfClass:[NSArray class]]) r.includeUsers = inc;
     id exc = d[@"excludeUsers"];
     if ([exc isKindOfClass:[NSArray class]]) r.excludeUsers = exc;
+    id incN = d[@"includeNames"];
+    if ([incN isKindOfClass:[NSArray class]]) r.includeNames = incN;
+    id excN = d[@"excludeNames"];
+    if ([excN isKindOfClass:[NSArray class]]) r.excludeNames = excN;
 
     return r;
 }
@@ -87,6 +93,8 @@
         @"scope":         @(self.scope),
         @"includeUsers":  self.includeUsers ?: @[],
         @"excludeUsers":  self.excludeUsers ?: @[],
+        @"includeNames":  self.includeNames ?: @[],
+        @"excludeNames":  self.excludeNames ?: @[],
         @"adminMode":     @(self.adminMode),
         @"adminReplyText": self.adminReplyText ?: @"",
         @"allowSelf":     @(self.allowSelf),
