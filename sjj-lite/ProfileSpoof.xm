@@ -26,6 +26,15 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
+// ── 探针打点：每个 hook 入口写一行，卡住时日志最后一条即元凶
+#import <stdatomic.h>
+
+#define PSTRACE(tag) do { \
+    static _Atomic int _psc; \
+    int _psn = atomic_fetch_add_explicit(&_psc, 1, memory_order_relaxed); \
+    if (_psn < 4) PSLog(@"H %s #%d", tag, _psn); \
+} while (0)
+
 #pragma mark - 缓存（避免每次 getter 都读 NSUserDefaults）
 
 static PSPersona *gPersona;
@@ -42,6 +51,7 @@ static void PSReloadPersona(void) {
 }
 
 BOOL PSProfileActive(void) {
+    PSTRACE("PSProfileActive");
     dispatch_once(&gOnce, ^{
         PSReloadPersona();
         [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification
@@ -109,120 +119,140 @@ static void PSAttachProfileWatermark(UIView *host) {
 %hook AWEUserModel
 
 - (NSString *)nickname {
+    PSTRACE("nickname_L120");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.nickname.length) return gPersona.nickname;
     return o;
 }
 
 - (NSString *)signature {
+    PSTRACE("signature_L126");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.signature.length) return gPersona.signature;
     return o;
 }
 
 - (NSString *)shortID {
+    PSTRACE("shortID_L132");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)uniqueID {
+    PSTRACE("uniqueID_L138");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)uniqueIDForShow {
+    PSTRACE("uniqueIDForShow_L144");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)avatarMedium {
+    PSTRACE("avatarMedium_L150");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatarThumb {
+    PSTRACE("avatarThumb_L156");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatarLarger {
+    PSTRACE("avatarLarger_L162");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatar300 {
+    PSTRACE("avatar300_L168");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatar168 {
+    PSTRACE("avatar168_L174");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSArray *)avatarURLs {
+    PSTRACE("avatarURLs_L180");
     NSArray *o = %orig;
     if (PSIsTargetUser(self) && gPersona.avatarURL.length) return @[gPersona.avatarURL];
     return o;
 }
 
 - (NSString *)profileCover {
+    PSTRACE("profileCover_L186");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
     return o;
 }
 
 - (NSString *)whiteProfileCover {
+    PSTRACE("whiteProfileCover_L192");
     NSString *o = %orig;
     if (PSIsTargetUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
     return o;
 }
 
 - (long long)followerCount {
+    PSTRACE("followerCount_L198");
     long long o = %orig;
     if (PSIsTargetUser(self) && gPersona.followerCount > 0) return gPersona.followerCount;
     return o;
 }
 
 - (long long)followingCount {
+    PSTRACE("followingCount_L204");
     long long o = %orig;
     if (PSIsTargetUser(self) && gPersona.followingCount > 0) return gPersona.followingCount;
     return o;
 }
 
 - (long long)favoritedCount {
+    PSTRACE("favoritedCount_L210");
     long long o = %orig;
     if (PSIsTargetUser(self) && gPersona.likesCount > 0) return gPersona.likesCount;
     return o;
 }
 
 - (long long)friendsCount {
+    PSTRACE("friendsCount_L216");
     long long o = %orig;
     if (PSIsTargetUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
     return o;
 }
 
 - (long long)friendCount {
+    PSTRACE("friendCount_L222");
     long long o = %orig;
     if (PSIsTargetUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
     return o;
 }
 
 - (NSString *)followerCountStr {
+    PSTRACE("followerCountStr_L228");
     NSString *o = %orig;
     if (!PSIsTargetUser(self) || gPersona.followerCount <= 0) return o;
     return PSFormatCount(gPersona.followerCount);
 }
 
 - (NSString *)totalFavoriteStr {
+    PSTRACE("totalFavoriteStr_L234");
     NSString *o = %orig;
     if (!PSIsTargetUser(self) || gPersona.likesCount <= 0) return o;
     return PSFormatCount(gPersona.likesCount);
@@ -260,6 +290,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
                   params:(id)params
               modelClass:(Class)cls
               completion:(id)completion {
+    PSTRACE("getWithURLString_L268");
     if (!completion || !PSProfileActive()) { %orig; return; }
 
     id wrapped = ^(id response, id error) {
@@ -272,6 +303,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 - (void)getWithURLString:(NSString *)url
                   params:(id)params
               completion:(id)completion {
+    PSTRACE("getWithURLString_L281");
     if (!completion || !PSProfileActive()) { %orig; return; }
 
     id wrapped = ^(id response, id error) {
@@ -288,6 +320,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 %hook AWEProfileHeaderContainerView
 
 - (void)configWithContext:(id)ctx {
+    PSTRACE("configWithContext_L299");
     %orig;
     if (PSProfileActive()) PSAttachProfileWatermark((UIView *)self);
 }
@@ -297,6 +330,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 %hook AWEProfileHeaderContainerViewController
 
 - (void)viewDidLayoutSubviews {
+    PSTRACE("viewDidLayoutSubviews_L308");
     %orig;
     if (!PSProfileActive()) return;
     id user = PSValue(self, @"user");
@@ -309,6 +343,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 %hook AWEProfileSocialStatisticFansComponent
 
 - (void)configCell:(id)cell index:(NSInteger)idx model:(id)model {
+    PSTRACE("configCell_L320");
     %orig;
     if (!PSProfileActive() || gPersona.followerCount <= 0) return;
     UILabel *lab = PSValue(cell, @"countLabel") ?: PSValue(cell, @"titleLabel");
@@ -321,6 +356,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 %hook AWEProfileSocialStatisticPraiseComponent
 
 - (void)configCell:(id)cell index:(NSInteger)idx model:(id)model {
+    PSTRACE("configCell_L332");
     %orig;
     if (!PSProfileActive() || gPersona.likesCount <= 0) return;
     UILabel *lab = PSValue(cell, @"countLabel") ?: PSValue(cell, @"titleLabel");
@@ -333,6 +369,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 %hook AWEProfileSocialStatisticFollowComponent
 
 - (void)configCell:(id)cell index:(NSInteger)idx model:(id)model {
+    PSTRACE("configCell_L344");
     %orig;
     if (!PSProfileActive() || gPersona.followingCount <= 0) return;
     UILabel *lab = PSValue(cell, @"countLabel") ?: PSValue(cell, @"titleLabel");

@@ -39,7 +39,7 @@
         dispatch_source_set_event_handler(bg, ^{
             bgN++;
             PSLog(@"bg-beat %d", bgN);
-            if (bgN >= 45) dispatch_source_cancel(bg);
+            if (bgN >= 25) dispatch_source_cancel(bg);
         });
         dispatch_resume(bg);
 
@@ -56,10 +56,10 @@
         dispatch_source_set_event_handler(mn, ^{
             mgN++;
             PSLog(@"main-beat %d", mgN);
-            if (mgN >= 45) dispatch_source_cancel(mn);
+            if (mgN >= 25) dispatch_source_cancel(mn);
         });
         dispatch_resume(mn);
 
-        PSLog(@"probe armed: bg + main heartbeat, 45 ticks each");
+        PSLog(@"probe armed: bg + main heartbeat, 25 ticks each");
     }
 }

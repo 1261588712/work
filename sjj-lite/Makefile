@@ -12,8 +12,8 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = sjjlite
 
-# 探针版：零 hook，只保留心跳观测
-sjjlite_FILES = Tweak.xm PSConfig.m
+# 打点版：主页伪装 hook + 入口 trace（礼物模块不编，设置面板不编）
+sjjlite_FILES = Tweak.xm ProfileSpoof.xm PSConfig.m
 sjjlite_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable
 sjjlite_FRAMEWORKS = UIKit Foundation
 sjjlite_PRIVATE_FRAMEWORKS = Preferences
