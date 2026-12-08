@@ -26,7 +26,9 @@
 
         // 装载 persona 缓存 + 注册配置监听（只在这一次做）
         PSProfileSpoofInit();
-        PSLog(@"probe persona init done, active=%d", PSProfileActive());
+        PSPersona *pp = [PSPersona current];
+        PSLog(@"persona init: active=%d uid=%@ nick=%@ bg=%d", PSProfileActive(),
+              pp.uid ?: @"-", pp.nickname ?: @"-", PSPrefBool(kPSProfileEnabled, NO));
 
         // App 内悬浮入口：零 hook，只挂窗口通知
         PSHUDStart();
