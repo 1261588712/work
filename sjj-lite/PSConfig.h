@@ -98,6 +98,11 @@ void PSClearSpoof(void);
 BOOL PSProfileActive(void);
 BOOL PSIsTargetUser(id user);
 
+/// 主页伪装热路径初始化：只在主线程调一次。
+/// 负责装载 persona 缓存并注册配置变更监听。
+/// hook 函数本身绝不做这些事——启动早期并发调用会死锁。
+void PSProfileSpoofInit(void);
+
 /// 直播礼物伪装对外 API
 BOOL PSGiftActive(void);              // 开关开 + 处于直播间
 void PSGiftSetEnabled(BOOL on);

@@ -1,16 +1,13 @@
-// Tweak.xm — 零 hook 探针版
+// Tweak.xm — 入口（打点版 + 主线程初始化）
 //
-// 目的：把「卡开屏」的归属钉死。
-// 本版本不注册任何 hook，只做三路观测：
+// 分层原则：
+//   1. %ctor 在 dyld 初始化阶段（main 之前）跑，此处只做最小工作
+//   2. 主页伪装的 persona 装载与通知注册走 PSProfileSpoofInit()，只做一次
+//   3. hook 热路径只读 gActive（volatile BOOL），零锁零 IO
 //
-//   probe ctor   dylib 加载阶段是否正常
-//   bg-beat      后台队列心跳（GCD global queue，不经过主线程）
-//   main-beat    主队列心跳（dispatch_after 递归）
-//
-// 日志判读：
-//   bg 继续 + main 停  → 主线程被阻塞（死锁/长任务），看 main-beat 断点时刻
-//   bg 停   + main 停  → 进程被 suspend 或被杀，跟 hook 无关
-//   bg 继续 + main 继续 + 无 UI → 抖音自己在等外部条件（网络/配置/风控）
+// 心跳：
+//   bg-beat    后台队列，不经过主线程
+//   main-beat  dispatch_source 绑主队列，主线程一卡就停
 
 #import "PSConfig.h"
 #import <UIKit/UIKit.h>
@@ -26,6 +23,10 @@
         PSLog(@"probe ctor: bid=%@ inAweme=%d", bid, inAweme);
 
         if (!inAweme) return;
+
+        // 装载 persona 缓存 + 注册配置监听（只在这一次做）
+        PSProfileSpoofInit();
+        PSLog(@"probe persona init done, active=%d", PSProfileActive());
 
         // ── 后台心跳：GCD global queue，完全不依赖主线程
         dispatch_source_t bg = dispatch_source_create(

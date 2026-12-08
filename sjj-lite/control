@@ -1,8 +1,8 @@
 Package: com.sjj.lite
 Name: SJJ Lite
-Version: 1.0.3
+Version: 1.0.4
 Architecture: iphoneos-arm64
-Description: arm64 单架构版 — 对齐原插件架构策略，规避 arm64e trampoline 风险
+Description: 热路径无锁版 — hook 内不再做 dispatch_once/defaults 初始化；带主/后台线程标记打点
 Maintainer: YG
 Author: YG
 Section: Tweaks

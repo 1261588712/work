@@ -26,48 +26,61 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-// ── 探针打点：每个 hook 入口写一行，卡住时日志最后一条即元凶
+// ── 探针打点：每个 hook 入口写一行，带 M/B 线程标记
+//    M = 主线程，B = 后台线程。卡住时最后一条即元凶，线程标记决定影响面。
 #import <stdatomic.h>
+#import <pthread.h>
 
 #define PSTRACE(tag) do { \
     static _Atomic int _psc; \
     int _psn = atomic_fetch_add_explicit(&_psc, 1, memory_order_relaxed); \
-    if (_psn < 4) PSLog(@"H %s #%d", tag, _psn); \
+    if (_psn < 4) PSLog(@"H%s %s #%d", pthread_main_np() ? "M" : "B", tag, _psn); \
 } while (0)
 
-#pragma mark - 缓存（避免每次 getter 都读 NSUserDefaults）
+#pragma mark - 缓存（hook 热路径只读一个 volatile 标志，零锁零 IO）
 
+// 热路径（每个 getter 每次调用）必须绝对无阻塞：
+// 不碰 dispatch_once、不碰 NSUserDefaults、不碰 NSOperationQueue。
+// 原插件 siwenjiajia.dylib 的 getter hook 也是纯内存读，
+// 一旦在 hook 里做默认值/通知这类初始化，启动早期多线程并发时极易死锁。
 static PSPersona *gPersona;
 static NSString *gTargetUid;
 static NSString *gTargetSecUid;
-static BOOL gActive;
-static dispatch_once_t gOnce;
+static volatile BOOL gActive = NO;
 
 static void PSReloadPersona(void) {
-    gPersona = [PSPersona current];
-    gTargetUid = [gPersona.uid copy];
-    gTargetSecUid = [gPersona.secUid copy];
-    gActive = [gPersona isActive];
+    PSPersona *p = [PSPersona current];
+    gPersona = p;
+    gTargetUid = [p.uid copy];
+    gTargetSecUid = [p.secUid copy];
+    gActive = [p isActive] ? YES : NO;
+}
+
+// 只在主线程调用一次（由 Tweak.xm 的 %ctor 在 main queue 上触发）
+void PSProfileSpoofInit(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+
+    PSReloadPersona();
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:NSUserDefaultsDidChangeNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(__unused NSNotification *n) {
+        dispatch_async(dispatch_get_main_queue(), ^{ PSReloadPersona(); });
+    }];
+    [nc addObserverForName:@"PSProfileChanged"
+                    object:nil
+                     queue:nil
+                usingBlock:^(__unused NSNotification *n) {
+        dispatch_async(dispatch_get_main_queue(), ^{ PSReloadPersona(); });
+    }];
 }
 
 BOOL PSProfileActive(void) {
-    PSTRACE("PSProfileActive");
-    dispatch_once(&gOnce, ^{
-        PSReloadPersona();
-        [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(__unused NSNotification *n) {
-            PSReloadPersona();
-        }];
-        [[NSNotificationCenter defaultCenter] addObserverForName:@"PSProfileChanged"
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(__unused NSNotification *n) {
-            PSReloadPersona();
-        }];
-    });
-    return gActive && gPersona != nil;
+    return gActive;
 }
 
 BOOL PSIsTargetUser(id user) {
