@@ -1,8 +1,8 @@
 Package: com.sjj.lite
 Name: SJJ Lite
-Version: 1.0.2
+Version: 1.0.3
 Architecture: iphoneos-arm64
-Description: 打点版 — 主页伪装 hook + 每个 hook 入口 trace，用于定位卡屏元凶
+Description: arm64 单架构版 — 对齐原插件架构策略，规避 arm64e trampoline 风险
 Maintainer: YG
 Author: YG
 Section: Tweaks

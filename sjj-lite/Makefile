@@ -1,4 +1,7 @@
-ARCHS = arm64 arm64e
+# 只编 arm64：arm64e 设备可直接运行 arm64 代码。
+# 原插件 siwenjiajia.dylib 也是单架构 arm64——arm64e 的 %orig trampoline
+# 需要 PAC 签名，是卡死的高风险点，先对齐原插件的架构策略。
+ARCHS = arm64
 TARGET = iphone:clang:latest:15.0
 INSTALL_TARGET_PROCESSES = Aweme
 
