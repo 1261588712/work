@@ -15,8 +15,11 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = sjjlite
 
-# 打点版：主页伪装 hook + 入口 trace（礼物模块不编，设置面板不编）
-sjjlite_FILES = Tweak.xm ProfileSpoof.xm PSConfig.m
+# 这一版只解决「入口」：主页伪装 + 悬浮球 + 设置面板。
+# GiftSpoof.xm 暂不编入——它里面有 %hook UIViewController，
+# 一旦用户打开礼物开关就会注册，而那正是卡屏的元凶。
+# 礼物模块等入口稳定后单独处理（改成非 hook 的注入方式）。
+sjjlite_FILES = Tweak.xm ProfileSpoof.xm PSHUD.m PSConfig.m PSSettings.m
 sjjlite_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable
 sjjlite_FRAMEWORKS = UIKit Foundation
 sjjlite_PRIVATE_FRAMEWORKS = Preferences

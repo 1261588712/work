@@ -28,6 +28,9 @@
         PSProfileSpoofInit();
         PSLog(@"probe persona init done, active=%d", PSProfileActive());
 
+        // App 内悬浮入口：零 hook，只挂窗口通知
+        PSHUDStart();
+
         // ── 后台心跳：GCD global queue，完全不依赖主线程
         dispatch_source_t bg = dispatch_source_create(
             DISPATCH_SOURCE_TYPE_TIMER, 0, 0,

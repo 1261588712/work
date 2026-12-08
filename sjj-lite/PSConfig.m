@@ -1,5 +1,6 @@
 // PSConfig.m
 #import "PSConfig.h"
+#import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -52,26 +53,49 @@ BOOL PSInHostApp(void) {
     return v;
 }
 
+// 配置统一落在抖音自己的 preferences 域。
+//
+// 之前用 [NSUserDefaults standardUserDefaults]，在两个进程里指向不同的文件：
+//   - 抖音进程   → com.ss.iphone.ugc.Aweme   （正确）
+//   - 设置面板   → com.apple.Preferences     （错，改完抖音读不到）
+// 改成显式指定域的 CFPreferences，两个进程读写同一份数据。
+static NSString *const kPSPrefDomain = @"com.ss.iphone.ugc.Aweme";
+
+static id PSPrefObject(NSString *key) {
+    if (!key.length) return nil;
+    CFPropertyListRef v = CFPreferencesCopyAppValue((__bridge CFStringRef)key,
+                                                    (__bridge CFStringRef)kPSPrefDomain);
+    return (__bridge_transfer id)v;
+}
+
 BOOL PSPrefBool(NSString *key, BOOL fallback) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    id v = PSPrefObject(key);
     return v ? [v boolValue] : fallback;
 }
 
 NSInteger PSPrefInt(NSString *key, NSInteger fallback) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    id v = PSPrefObject(key);
     return v ? [v integerValue] : fallback;
 }
 
 void PSPrefSetBool(NSString *key, BOOL v) {
-    [[NSUserDefaults standardUserDefaults] setBool:v forKey:key];
+    if (!key.length) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)@(v),
+                             (__bridge CFStringRef)kPSPrefDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPSPrefDomain);
 }
 
 void PSPrefSetInt(NSString *key, NSInteger v) {
-    [[NSUserDefaults standardUserDefaults] setInteger:v forKey:key];
+    if (!key.length) return;
+    CFPreferencesSetAppValue((__bridge CFStringRef)key,
+                             (__bridge CFPropertyListRef)@(v),
+                             (__bridge CFStringRef)kPSPrefDomain);
+    CFPreferencesAppSynchronize((__bridge CFStringRef)kPSPrefDomain);
 }
 
 NSString *PSPrefString(NSString *key) {
-    id v = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    id v = PSPrefObject(key);
     return [v isKindOfClass:[NSString class]] ? v : nil;
 }
 
@@ -271,4 +295,62 @@ NSInteger PSGiftComboTick(BOOL first, NSInteger delta) {
 
     PSCombo.last = now;
     return PSCombo.count;
+}
+
+#pragma mark - 礼物状态（纯状态判定，不涉及任何 hook）
+//
+// 这几个函数原先是定义在 GiftSpoof.xm 里的。为了让设置面板可以独立编译
+// （礼物 hook 有独立的 %group，不编进 dylib 也不该影响面板），把它们挪到这里。
+// 它们只读配置、遍历视图层级，零副作用。
+
+/// 对应二进制 0x4af924 的第三层判定：当前是否处在直播间
+static BOOL PSGiftInLiveRoom(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+    if (app.windows.count) [wins addObjectsFromArray:app.windows];
+    for (UIScene *sc in app.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+            if (![wins containsObject:w]) [wins addObject:w];
+        }
+    }
+
+    for (UIWindow *w in wins) {
+        UIViewController *vc = w.rootViewController;
+        int depth = 0;
+        while (vc && depth++ < 24) {
+            NSString *n = NSStringFromClass([vc class]);
+            if ([n containsString:@"LiveRoom"] || [n containsString:@"AWELive"] ||
+                [n containsString:@"IESLive"]) return YES;
+            if (vc.presentedViewController) vc = vc.presentedViewController;
+            else if ([vc isKindOfClass:[UINavigationController class]])
+                vc = [(UINavigationController *)vc topViewController];
+            else if ([vc isKindOfClass:[UITabBarController class]])
+                vc = [(UITabBarController *)vc selectedViewController];
+            else break;
+        }
+    }
+    return NO;
+}
+
+BOOL PSGiftActive(void) {
+    if (!PSPrefBool(kPSGiftEnabled, NO)) return NO;
+    return PSGiftInLiveRoom();
+}
+
+void PSGiftSetEnabled(BOOL on) {
+    PSPrefSetBool(kPSGiftEnabled, on);
+    [[NSNotificationCenter defaultCenter] postNotificationName:kPSGiftNotifyState
+                                                        object:nil
+                                                      userInfo:@{ @"enabled": @(on) }];
+}
+
+/// 伪装余额：面板上显示的钻石数（对应 0x4be6c4）
+long long PSGiftFakeBalance(void) {
+    id v = PSPrefObject(kPSGiftDiamonds);
+    if (v) {
+        long long n = [v longLongValue];
+        if (n > 0) return n;
+    }
+    return 9999999;
 }

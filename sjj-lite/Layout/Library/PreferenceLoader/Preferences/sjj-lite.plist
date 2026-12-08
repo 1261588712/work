@@ -1,9 +1,9 @@
 {
     entry = {
-        bundle = "com.sjj.lite";
+        bundle = com.apple.Preferences;
         cell = PSLinkCell;
-        detail = "PSSettingsController";
-        icon = "/Library/PreferenceLoader/Preferences/sjj-lite.png";
+        detail = PSSettingsController;
+        icon = sjj-lite.png;
         isController = 1;
         label = "SJJ Lite";
     };

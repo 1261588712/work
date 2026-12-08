@@ -61,62 +61,11 @@ static Class PSGiftClass(NSString *name) {
     return c;
 }
 
-#pragma mark - 直播间判定（对应 0x4af924 的第三层）
-
-/// 二进制用弱引用持有直播间 VC，这里遍历窗口栈做等价判断。
-/// 前两层是静态位与设置开关，第三层就是「当前是否在直播间」。
-static BOOL PSGiftInLiveRoom(void) {
-    UIApplication *app = [UIApplication sharedApplication];
-    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
-    if (app.windows.count) [wins addObjectsFromArray:app.windows];
-    for (UIScene *sc in app.connectedScenes) {
-        if (![sc isKindOfClass:[UIWindowScene class]]) continue;
-        for (UIWindow *w in ((UIWindowScene *)sc).windows) {
-            if (![wins containsObject:w]) [wins addObject:w];
-        }
-    }
-
-    for (UIWindow *w in wins) {
-        UIViewController *vc = w.rootViewController;
-        int depth = 0;
-        while (vc && depth++ < 24) {
-            NSString *n = NSStringFromClass([vc class]);
-            if ([n containsString:@"LiveRoom"] || [n containsString:@"AWELive"] ||
-                [n containsString:@"IESLive"]) return YES;
-            if (vc.presentedViewController) vc = vc.presentedViewController;
-            else if ([vc isKindOfClass:[UINavigationController class]])
-                vc = [(UINavigationController *)vc topViewController];
-            else if ([vc isKindOfClass:[UITabBarController class]])
-                vc = [(UITabBarController *)vc selectedViewController];
-            else break;
-        }
-    }
-    return NO;
-}
-
-BOOL PSGiftActive(void) {
-    if (!PSPrefBool(kPSGiftEnabled, NO)) return NO;
-    return PSGiftInLiveRoom();
-}
-
-void PSGiftSetEnabled(BOOL on) {
-    [[NSUserDefaults standardUserDefaults] setBool:on forKey:kPSGiftEnabled];
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    [[NSNotificationCenter defaultCenter] postNotificationName:kPSGiftNotifyState
-                                                        object:nil
-                                                      userInfo:@{ @"enabled": @(on) }];
-}
-
-/// 伪装余额：面板上显示的钻石数（对应 0x4be6c4）
-long long PSGiftFakeBalance(void) {
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    id v = [d objectForKey:kPSGiftDiamonds];
-    if (v) {
-        long long n = [v longLongValue];
-        if (n > 0) return n;
-    }
-    return 9999999;
-}
+#pragma mark - 直播间判定
+//
+// PSGiftInLiveRoom / PSGiftActive / PSGiftSetEnabled / PSGiftFakeBalance
+// 已移到 PSConfig.m。它们是纯状态判定，和 hook 无关；放在配置层可以让
+// 设置面板在不编译礼物 hook 的前提下也能正常工作。
 
 #pragma mark - 礼物数据提取
 

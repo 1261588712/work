@@ -103,6 +103,10 @@ BOOL PSIsTargetUser(id user);
 /// hook 函数本身绝不做这些事——启动早期并发调用会死锁。
 void PSProfileSpoofInit(void);
 
+/// App 内悬浮入口：注册窗口可见通知，在 keyWindow 上挂一个可拖动小球。
+/// 不注册任何 hook，所以不会影响抖音的启动时序。
+void PSHUDStart(void);
+
 /// 直播礼物伪装对外 API
 BOOL PSGiftActive(void);              // 开关开 + 处于直播间
 void PSGiftSetEnabled(BOOL on);
