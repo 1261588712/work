@@ -396,6 +396,18 @@ NSString *PSLastProfileSummary(void) {
 
 %end
 
+// 主页基类兜底：不管「我的」页具体是哪个子类，只要它继承这个容器就会经过这里。
+// 顺序上必须放在他人主页 hook 之前——他人主页 viewWillAppear 会在 %orig 之后清标志。
+%hook AWEProfileBaseContainerViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    gInMyProfile = YES;
+    PSLog(@"enter profile base");
+}
+
+%end
+
 // 他人主页：这里才是目标采集点；同时关掉替换窗口，
 // 免得「我的」页残留的标志让别人主页也被整页替换。
 %hook AWEUserHomeViewControllerV2
