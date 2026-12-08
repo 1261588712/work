@@ -1,8 +1,8 @@
 Package: com.sjj.lite
 Name: SJJ Lite
-Version: 1.0.0
+Version: 1.0.1
 Architecture: iphoneos-arm64
-Description: 只保留「主页伪装」与「直播礼物伪装」两个功能的精简版
+Description: 探针版（零 hook）— 用于定位抖音卡开屏的归属
 Maintainer: YG
 Author: YG
 Section: Tweaks

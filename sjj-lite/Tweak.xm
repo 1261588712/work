@@ -1,166 +1,62 @@
-// Tweak.xm — 入口
-// sjj-lite：只保留「主页伪装」与「直播礼物伪装」两个功能
-// 还原自 siwenjiajia.dylib（抖音 41.4.2）
+// Tweak.xm — 零 hook 探针版
+//
+// 目的：把「卡开屏」的归属钉死。
+// 本版本不注册任何 hook，只做三路观测：
+//
+//   probe ctor   dylib 加载阶段是否正常
+//   bg-beat      后台队列心跳（GCD global queue，不经过主线程）
+//   main-beat    主队列心跳（dispatch_after 递归）
+//
+// 日志判读：
+//   bg 继续 + main 停  → 主线程被阻塞（死锁/长任务），看 main-beat 断点时刻
+//   bg 停   + main 停  → 进程被 suspend 或被杀，跟 hook 无关
+//   bg 继续 + main 继续 + 无 UI → 抖音自己在等外部条件（网络/配置/风控）
 
 #import "PSConfig.h"
 #import <UIKit/UIKit.h>
-#import <objc/runtime.h>
-
-#pragma mark - 「伪装此人」按钮
-
-static const NSInteger kPSSpoofBtnTag = 0x50534254; // 'PSBT'
-
-@interface PSProfileActionButton : UIButton
-@end
-
-@implementation PSProfileActionButton
-
-- (void)ps_tapped {
-    // 优先用最近浏览的主页用户
-    if (PSApplySpoofFromLastProfile()) {
-        [self ps_flash:@"已伪装" ok:YES];
-        return;
-    }
-    // 退而求其次：从响应链里找承载它的 VC，取其 user 对象
-    UIResponder *r = self.nextResponder;
-    int depth = 0;
-    while (r && depth++ < 12) {
-        if ([r isKindOfClass:[UIViewController class]]) {
-            id user = PSValue(r, @"user") ?: PSValue(r, @"userModel");
-            if (user && PSApplySpoofFromUser(user)) {
-                [self ps_flash:@"已伪装" ok:YES];
-                return;
-            }
-        }
-        r = r.nextResponder;
-    }
-    [self ps_flash:@"无可伪装对象" ok:NO];
-}
-
-- (void)ps_flash:(NSString *)text ok:(BOOL)ok {
-    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 160, 30)];
-    tip.text = text;
-    tip.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-    tip.textColor = [UIColor whiteColor];
-    tip.textAlignment = NSTextAlignmentCenter;
-    tip.backgroundColor = ok ? [UIColor colorWithRed:0.15 green:0.72 blue:0.44 alpha:0.95]
-                             : [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:0.95];
-    tip.layer.cornerRadius = 15;
-    tip.clipsToBounds = YES;
-    tip.center = CGPointMake(self.superview.bounds.size.width / 2, self.frame.origin.y + 60);
-    [self.superview addSubview:tip];
-    [UIView animateWithDuration:0.3 delay:1.2 options:0 animations:^{
-        tip.alpha = 0;
-    } completion:^(__unused BOOL done) {
-        [tip removeFromSuperview];
-    }];
-}
-
-@end
-
-static void PSInstallProfileButton(UIViewController *vc) {
-    if (!vc || !PSPrefBool(kPSProfileButtonEnabled, YES)) return;
-    UIView *stage = vc.view;
-    if (!stage) return;
-    if ([stage viewWithTag:kPSSpoofBtnTag]) return;
-
-    PSProfileActionButton *btn = [PSProfileActionButton buttonWithType:UIButtonTypeCustom];
-    btn.tag = kPSSpoofBtnTag;
-    btn.frame = CGRectMake(stage.bounds.size.width - 58, 108, 42, 42);
-    btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
-    btn.layer.cornerRadius = 21;
-    btn.titleLabel.font = [UIFont systemFontOfSize:17];
-    [btn setTitle:@"🎭" forState:UIControlStateNormal];
-    [btn addTarget:btn action:@selector(ps_tapped) forControlEvents:UIControlEventTouchUpInside];
-    [stage addSubview:btn];
-}
-
-%hook UIViewController
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    if (!PSInHostApp()) return;
-
-    // 启动链路观测：记录前 25 个出现的 VC。
-    // 若再次卡屏，日志最后一条就是卡住的位置。
-    static int psVA = 0;
-    if (psVA < 25) {
-        PSLog(@"vda[%d] %@", psVA, NSStringFromClass([self class]));
-        psVA++;
-    }
-
-    if (!PSPrefBool(kPSProfileButtonEnabled, YES)) return;
-
-    NSString *n = NSStringFromClass([self class]);
-    if (![n containsString:@"Profile"] && ![n containsString:@"User"]) return;
-    PSInstallProfileButton(self);
-}
-
-%end
-
-#pragma mark - 启动
+#import <dispatch/dispatch.h>
 
 %ctor {
-    // 修复 rootless 下卡开屏：把初始化延后到主队列空闲时，
-    // 避免在 App 启动关键路径上做 IO / 通知注册。
-    dispatch_async(dispatch_get_main_queue(), ^{
     @autoreleasepool {
-        NSBundle *main = [NSBundle mainBundle];
-        NSString *bid = main.bundleIdentifier ?: @"";
-
-        // 同一个 dylib 会注入 Aweme 和 设置 App 两个进程，
-        // 只有主进程才需要初始化配置与 hook 逻辑
+        NSBundle *bundle = [NSBundle mainBundle];
+        NSString *bid = bundle.bundleIdentifier ?: @"";
         BOOL inAweme = [bid isEqualToString:@"com.ss.iphone.ugc.Aweme"];
-        BOOL inSettings = [bid isEqualToString:@"com.apple.Preferences"];
-        PSLog(@"=== ctor enter: bid=%@ inAweme=%d inSettings=%d ===", bid, inAweme, inSettings);
 
-        // 设置面板写的是 Aweme 的偏好域，App 侧的 NSUserDefaults 有缓存，
-        // 每次回到前台同步一次，改了设置不用重启抖音
-        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(__unused NSNotification *n) {
-            [[NSUserDefaults standardUserDefaults] synchronize];
-        }];
+        PSLog(@"===== PROBE RUN =====");
+        PSLog(@"probe ctor: bid=%@ inAweme=%d", bid, inAweme);
 
         if (!inAweme) return;
 
-        // 首次安装写默认值；已有配置不动，与原插件共用同一批键
-        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        // ── 后台心跳：GCD global queue，完全不依赖主线程
+        dispatch_source_t bg = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+            dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0));
+        dispatch_source_set_timer(bg,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+            (uint64_t)(1 * NSEC_PER_SEC),
+            (uint64_t)(200 * NSEC_PER_MSEC));
+        __block int bgN = 0;
+        dispatch_source_set_event_handler(bg, ^{
+            bgN++;
+            PSLog(@"bg-beat %d", bgN);
+            if (bgN >= 45) dispatch_source_cancel(bg);
+        });
+        dispatch_resume(bg);
 
-        if (![d objectForKey:kPSProfileWatermark])
-            [d setBool:YES forKey:kPSProfileWatermark];
-        if (![d objectForKey:kPSProfileButtonEnabled])
-            [d setBool:YES forKey:kPSProfileButtonEnabled];
+        // ── 主线程心跳：dispatch_after 递归，主线程一卡就停
+        __block void (^tick)(void) = nil;
+        tick = ^{
+            static int mgN = 0;
+            mgN++;
+            PSLog(@"main-beat %d", mgN);
+            if (mgN < 45) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), tick);
+            }
+        };
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), tick);
 
-        if (![d objectForKey:kPSGiftWatermark])
-            [d setBool:YES forKey:kPSGiftWatermark];
-        if (![d objectForKey:kPSGiftEntryEnabled])
-            [d setBool:YES forKey:kPSGiftEntryEnabled];
-        if (![d objectForKey:kPSGiftDiamonds])
-            [d setInteger:8888888 forKey:kPSGiftDiamonds];
-
-        // 连击默认值：开 / 上限 99 / 窗口 3s / 每次 +1
-        if (![d objectForKey:kPSGiftComboEnabled])
-            [d setBool:YES forKey:kPSGiftComboEnabled];
-        if (![d objectForKey:kPSGiftComboMax])
-            [d setInteger:99 forKey:kPSGiftComboMax];
-        if (![d objectForKey:kPSGiftComboWindow])
-            [d setInteger:3000 forKey:kPSGiftComboWindow];
-        if (![d objectForKey:kPSGiftComboStep])
-            [d setInteger:1 forKey:kPSGiftComboStep];
-
-        PSLog(@"=== ctor defaults ready, synchronizing ===");
-        [d synchronize];
-        PSLog(@"=== ctor done ===");
-
-        // 设置面板改完立刻生效：把 defaults 变更转成业务通知
-        [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification
-                                                          object:nil
-                                                           queue:[NSOperationQueue mainQueue]
-                                                      usingBlock:^(__unused NSNotification *n) {
-            [[NSNotificationCenter defaultCenter] postNotificationName:@"PSProfileChanged" object:nil];
-        }];
+        PSLog(@"probe armed: bg + main heartbeat, 45 ticks each");
     }
-    });
 }
