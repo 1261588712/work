@@ -2,8 +2,8 @@
 [0;31m==> [1;39mPreprocessing Tweak.xm…[m
 [0;31m==> [1;39mPreprocessing ProfileSpoof.xm…[m
 [0;32m==> [1;39mCompiling PSConfig.m (arm64)…[m
-[0;32m==> [1;39mCompiling PSSettings.m (arm64)…[m
 [0;32m==> [1;39mCompiling PSHUD.m (arm64)…[m
+[0;32m==> [1;39mCompiling PSSettings.m (arm64)…[m
 [0;32m==> [1;39mCompiling Tweak.xm (arm64)…[m
 [0;32m==> [1;39mCompiling ProfileSpoof.xm (arm64)…[m
 [0;33m==> [1;39mLinking tweak sjjlite (arm64)…[m
