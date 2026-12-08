@@ -2,3 +2,4 @@
 bab551415e28e0f23d31dad58b49a813f79d9ff549a35298c42200b605858a8b  dist/sjjlite/com.sjj.lite_1.0.1_iphoneos-arm64.deb
 820534f5140d5267139f61c1c07888dfff2067193520855cb07c5ab23d8e9d0e  dist/sjjlite/com.sjj.lite_1.0.2_iphoneos-arm64.deb
 85051b6ee245f4c500e755321213bfffba7f1d1d3a8fe1c93232d0233c46e6d7  dist/sjjlite/com.sjj.lite_1.0.3_iphoneos-arm64.deb
+c219657614354cc6c56c013cb85572c4cd1bfd7526eb6474f124389e4292822f  dist/sjjlite/com.sjj.lite_1.0.4_iphoneos-arm64.deb
