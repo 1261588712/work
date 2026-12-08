@@ -5,16 +5,13 @@
 [0;31m==> [1;39mPreprocessing GiftSpoof.xm…[m
 [0;31m==> [1;39mPreprocessing ProfileSpoof.xm…[m
 [0;31m==> [1;39mPreprocessing GiftSpoof.xm…[m
-[0;32m==> [1;39mCompiling PSConfig.m (arm64)…[m
 [0;32m==> [1;39mCompiling PSConfig.m (arm64e)…[m
+[0;32m==> [1;39mCompiling PSConfig.m (arm64)…[m
 [0;32m==> [1;39mCompiling PSSettings.m (arm64e)…[m
 [0;32m==> [1;39mCompiling PSSettings.m (arm64)…[m
-[0;32m==> [1;39mCompiling Tweak.xm (arm64)…[m
-[0;32m==> [1;39mCompiling ProfileSpoof.xm (arm64)…[m
 [0;32m==> [1;39mCompiling Tweak.xm (arm64e)…[m
-[0;32m==> [1;39mCompiling GiftSpoof.xm (arm64e)…[m
 [0;32m==> [1;39mCompiling ProfileSpoof.xm (arm64e)…[m
-[0;32m==> [1;39mCompiling GiftSpoof.xm (arm64)…[m
+[0;32m==> [1;39mCompiling GiftSpoof.xm (arm64e)…[m
 [0;33m==> [1;39mLinking tweak sjjlite (arm64e)…[m
 ld: warning: object file /home/runner/work/work/work/sjj-lite/.theos/obj/arm64e/Tweak.xm.b2a65f41.o was built with an incompatible arm64e ABI compiler
 ld: warning: object file /home/runner/work/work/work/sjj-lite/.theos/obj/arm64e/ProfileSpoof.xm.b2a65f41.o was built with an incompatible arm64e ABI compiler
@@ -22,6 +19,9 @@ ld: warning: object file /home/runner/work/work/work/sjj-lite/.theos/obj/arm64e/
 ld: warning: object file /home/runner/work/work/work/sjj-lite/.theos/obj/arm64e/PSConfig.m.b2a65f41.o was built with an incompatible arm64e ABI compiler
 ld: warning: object file /home/runner/work/work/work/sjj-lite/.theos/obj/arm64e/PSSettings.m.b2a65f41.o was built with an incompatible arm64e ABI compiler
 [0;34m==> [1;39mStripping sjjlite (arm64e)…[m
+[0;32m==> [1;39mCompiling Tweak.xm (arm64)…[m
+[0;32m==> [1;39mCompiling ProfileSpoof.xm (arm64)…[m
+[0;32m==> [1;39mCompiling GiftSpoof.xm (arm64)…[m
 [0;33m==> [1;39mLinking tweak sjjlite (arm64)…[m
 [0;34m==> [1;39mStripping sjjlite (arm64)…[m
 [0;34m==> [1;39mMerging tweak sjjlite…[m
