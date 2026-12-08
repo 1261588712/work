@@ -282,18 +282,19 @@ static BOOL PSPanelHasText(UIView *root, NSSet *words, NSInteger depth) {
 
 @end
 
-void PSHUDAttachSpoofButton(void) {
-    if (!PSPrefBool(kPSProfileButtonEnabled, YES)) return;
+// 面板是「先建数据再弹」，setModels 跑的时候面板往往还没上屏。
+// 所以贴按钮要重试：每 0.15s 试一次，最多 2 秒；贴上了就停。
+static NSInteger gAttachTries = 0;
+static BOOL gAttachBusy = NO;
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        @autoreleasepool {
-            if (PSInMyProfile()) return;                 // 自己的主页不贴
-            if (!PSCurrentProfileUser()) return;         // 没抓到对方资料不贴
+static void PSTryAttachSpoofButton(void) {
+    @autoreleasepool {
+        if (PSInMyProfile()) { gAttachTries = 0; gAttachBusy = NO; return; }   // 自己的主页不贴
 
-            UIViewController *host = PSTopVC();
-            UIView *v = host.view;
-            if (!v) return;
-            if ([v viewWithTag:kPSSpoofBtnTag]) return;
+        UIViewController *host = PSTopVC();
+        UIView *v = host.view;
+        if (v) {
+            if ([v viewWithTag:kPSSpoofBtnTag]) { gAttachTries = 0; gAttachBusy = NO; return; }
 
             static NSSet *words;
             static dispatch_once_t once;
@@ -301,23 +302,45 @@ void PSHUDAttachSpoofButton(void) {
                 words = [NSSet setWithObjects:@"分享名片", @"发私信", @"举报", @"拉黑",
                                                   @"设置备注", @"不让他看", nil];
             });
-            if (!PSPanelHasText(v, words, 0)) return;     // 不是主页「更多」面板
 
-            PSMenuSpoofButton *b = [PSMenuSpoofButton buttonWithType:UIButtonTypeSystem];
-            b.tag = kPSSpoofBtnTag;
-            b.hostVC = host;
-            b.frame = CGRectMake(14, 12, 84, 30);
-            b.layer.cornerRadius = 15;
-            b.layer.masksToBounds = YES;
-            b.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1.0];
-            b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
-            [b setTitle:@"伪装主页" forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1.0]
-                    forState:UIControlStateNormal];
-            [b addTarget:b action:@selector(ps_spoofTap) forControlEvents:UIControlEventTouchUpInside];
-            b.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-            [v addSubview:b];
-            PSLog(@"spoof button attached to profile menu %.0fx%.0f", v.bounds.size.width, v.bounds.size.height);
+            if (PSPanelHasText(v, words, 0)) {
+                PSMenuSpoofButton *b = [PSMenuSpoofButton buttonWithType:UIButtonTypeSystem];
+                b.tag = kPSSpoofBtnTag;
+                b.hostVC = host;
+                b.frame = CGRectMake(14, 12, 84, 30);
+                b.layer.cornerRadius = 15;
+                b.layer.masksToBounds = YES;
+                b.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1.0];
+                b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+                [b setTitle:@"伪装主页" forState:UIControlStateNormal];
+                [b setTitleColor:[UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1.0]
+                        forState:UIControlStateNormal];
+                [b addTarget:b action:@selector(ps_spoofTap) forControlEvents:UIControlEventTouchUpInside];
+                b.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+                [v addSubview:b];
+                PSLog(@"spoof button attached to profile menu %.0fx%.0f",
+                      v.bounds.size.width, v.bounds.size.height);
+                gAttachTries = 0;
+                gAttachBusy = NO;
+                return;
+            }
         }
-    });
+
+        if (gAttachTries <= 0) {
+            gAttachBusy = NO;
+            PSLog(@"spoof button: panel not found");
+            return;
+        }
+        gAttachTries--;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ PSTryAttachSpoofButton(); });
+    }
+}
+
+void PSHUDAttachSpoofButton(void) {
+    if (!PSPrefBool(kPSProfileButtonEnabled, YES)) return;
+    if (gAttachBusy) return;          // 已经有一条重试链在跑
+    gAttachBusy = YES;
+    gAttachTries = 13;                // 13 × 0.15s ≈ 2s
+    dispatch_async(dispatch_get_main_queue(), ^{ PSTryAttachSpoofButton(); });
 }

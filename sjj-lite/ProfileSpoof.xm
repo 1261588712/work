@@ -223,9 +223,9 @@ static void PSAttachProfileWatermark(UIView *host) {
 
 - (NSArray *)avatarURLs {
     PSTRACE("avatarURLs_L180");
-    NSArray *o = %orig;
-    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return @[gPersona.avatarURL];
-    return o;
+    // 不替换：这个属性内部装的是 URL model 对象，塞字符串会在头像渲染处崩。
+    // 头像走 avatarLarger / avatarMedium / avatarThumb 三个字符串 getter。
+    return %orig;
 }
 
 - (NSString *)profileCover {
@@ -367,71 +367,48 @@ NSString *PSLastProfileSummary(void) {
     return [NSString stringWithFormat:@"%@ (%@)", nick, uid];
 }
 
-#pragma mark - HOOK: 主页进入 / 离开（替换窗口 + 采集目标）
+#pragma mark - 当前页面判定（不依赖任何 VC 类名）
 
-// 「我的」主页：整页替换窗口打开。
-// 只赋值，不碰任何 IO —— 这些方法由用户切 tab 触发，不在启动路径上。
-%hook AWEUserDetailViewControllerV2
+// 这一版彻底放弃按类名认页面：
+//   AWEUserDetailViewControllerV2 / AWEProfileTabContainerViewController 这两个 hook 在 1.0.7 上
+//   既没抓到数据，又让「我的」页闪退。类名、继承关系都可能随版本变化，只有 UI 上的字最稳。
+//   「我的」页头部按钮是「编辑资料」，别人主页是「关注」。用这个判，零假设。
 
-- (void)viewWillAppear:(BOOL)animated {
-    gInMyProfile = YES;
-    PSLog(@"enter my profile");
-    %orig;
+static BOOL PSViewHasText(UIView *root, NSString *needle, NSInteger depth) {
+    if (!root || !needle.length || depth > 8) return NO;
+    if (root.subviews.count > 120) return NO;
+
+    NSString *t = nil;
+    if ([root isKindOfClass:[UILabel class]]) t = [(UILabel *)root text];
+    else if ([root isKindOfClass:[UIButton class]]) t = [[(UIButton *)root titleLabel] text];
+    if (t.length && [t containsString:needle]) return YES;
+
+    for (UIView *sub in root.subviews) {
+        if (PSViewHasText(sub, needle, depth + 1)) return YES;
+    }
+    return NO;
 }
 
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    gInMyProfile = NO;
+// 抖音主页头部容器里塞的是 AWEUserModel；uid 变了才重新判定，滚动时零开销。
+static NSString *gPageUid;
+
+static void PSUpdateHeaderPage(id user, UIView *header) {
+    NSDictionary *d = PSUserDictFrom(user);
+    NSString *uid = PSTargetUidOf(d);
+    if (!uid.length) return;
+    if (gPageUid && [gPageUid isEqualToString:uid]) return;   // 同一页，跳过
+
+    gPageUid = [uid copy];
+    BOOL mine = PSViewHasText(header, @"编辑资料", 0) || PSViewHasText(header, @"编辑主页", 0);
+    gInMyProfile = mine;
+
+    if (!mine) {
+        gCurrentProfileUser = d;
+        PSStoreLastProfile(d);
+    }
+    PSLog(@"page uid=%@ mine=%d nick=%@", uid, mine, d[@"nickname"] ?: @"?");
 }
 
-%end
-
-// 「我的」tab 容器：同样的窗口，覆盖 VC 被复用、viewWillAppear 不重入的情况
-%hook AWEProfileTabContainerViewController
-
-- (void)viewDidAppear:(BOOL)animated {
-    gInMyProfile = YES;
-    %orig;
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    %orig;
-    gInMyProfile = NO;
-}
-
-%end
-
-// 主页基类兜底：不管「我的」页具体是哪个子类，只要它继承这个容器就会经过这里。
-// 顺序上必须放在他人主页 hook 之前——他人主页 viewWillAppear 会在 %orig 之后清标志。
-%hook AWEProfileBaseContainerViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    gInMyProfile = YES;
-    PSLog(@"enter profile base");
-}
-
-%end
-
-// 他人主页：这里才是目标采集点；同时关掉替换窗口，
-// 免得「我的」页残留的标志让别人主页也被整页替换。
-%hook AWEUserHomeViewControllerV2
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    gInMyProfile = NO;
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    id cand = PSFirst(self, @[@"user", @"userModel", @"author", @"awemeAuthor", @"userInfo"]);
-    if (!cand) return;
-    NSDictionary *d = PSUserDictFrom(cand);
-    if (PSTargetUidOf(d).length) gCurrentProfileUser = d;
-    PSStoreLastProfile(cand);
-}
-
-%end
 
 #pragma mark - HOOK: 更多菜单（把「伪装主页」塞进别人主页的分享面板）
 
@@ -441,6 +418,16 @@ NSString *PSLastProfileSummary(void) {
 
 - (void)setupViewModel {
     %orig;
+    // 这个面板渲染的就是当前主页那个人，ViewModel 里一定握着他的 model。
+    // 比任何 VC 类名都可靠：我们本来就在「他的」菜单里。
+    id u = PSFirst(self, @[@"user", @"userModel", @"author", @"model"]);
+    NSDictionary *d = PSUserDictFrom(u);
+    NSString *uid = PSTargetUidOf(d);
+    if (uid.length && !PSInMyProfile()) {
+        gCurrentProfileUser = d;
+        PSStoreLastProfile(d);
+        PSLog(@"menu vm user uid=%@ nick=%@", uid, d[@"nickname"] ?: @"?");
+    }
     PSHUDAttachSpoofButton();
 }
 
@@ -454,11 +441,6 @@ NSString *PSLastProfileSummary(void) {
     PSHUDAttachSpoofButton();
 }
 
-- (void)configWithContext:(id)ctx {
-    %orig;
-    PSHUDAttachSpoofButton();
-}
-
 %end
 
 %hook AWEProfileMenuHorizontalContainerCell
@@ -468,21 +450,11 @@ NSString *PSLastProfileSummary(void) {
     PSHUDAttachSpoofButton();
 }
 
-- (void)configWithModel:(id)model user:(id)user {
-    %orig;
-    PSHUDAttachSpoofButton();
-}
-
 %end
 
 %hook AWEProfileMenuVerticalContainerCell
 
 - (void)setModels:(id)models {
-    %orig;
-    PSHUDAttachSpoofButton();
-}
-
-- (void)configWithModel:(id)model viewModel:(id)vm {
     %orig;
     PSHUDAttachSpoofButton();
 }
@@ -556,9 +528,12 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 - (void)viewDidLayoutSubviews {
     PSTRACE("viewDidLayoutSubviews_L308");
     %orig;
-    if (!PSProfileActive()) return;
-    id user = PSValue(self, @"user");
+    // uid 没变就是同一个页面，PSUpdateHeaderPage 内部会直接返回
+    id user = PSValue(self, @"user") ?: PSValue(self, @"userModel");
     UIView *hostView = PSValue(self, @"view");
+    PSUpdateHeaderPage(user, hostView);
+
+    if (!PSProfileActive()) return;
     if (PSShouldSpoofUser(user)) PSAttachProfileWatermark(hostView);
 }
 
