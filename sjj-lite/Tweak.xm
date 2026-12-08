@@ -43,19 +43,22 @@
         });
         dispatch_resume(bg);
 
-        // ── 主线程心跳：dispatch_after 递归，主线程一卡就停
-        __block void (^tick)(void) = nil;
-        tick = ^{
-            static int mgN = 0;
+        // ── 主线程心跳：dispatch_source 绑到 main queue，
+        //    主线程一旦被阻塞，handler 就不再执行，日志自然停住
+        dispatch_source_t mn = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+            dispatch_get_main_queue());
+        dispatch_source_set_timer(mn,
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+            (uint64_t)(1 * NSEC_PER_SEC),
+            (uint64_t)(200 * NSEC_PER_MSEC));
+        __block int mgN = 0;
+        dispatch_source_set_event_handler(mn, ^{
             mgN++;
             PSLog(@"main-beat %d", mgN);
-            if (mgN < 45) {
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), tick);
-            }
-        };
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), tick);
+            if (mgN >= 45) dispatch_source_cancel(mn);
+        });
+        dispatch_resume(mn);
 
         PSLog(@"probe armed: bg + main heartbeat, 45 ticks each");
     }
