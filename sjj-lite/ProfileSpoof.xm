@@ -99,6 +99,21 @@ static NSString *PSTargetUidOf(id user) {
     return nil;
 }
 
+// ── 替换判定：两个入口
+//   ①「我的」主页（AWEUserDetailViewControllerV2 系）整页替换成目标资料
+//      —— 这是主页伪装的主用法：假截图就是自己的主页长得像别人
+//   ② 模型本身就是目标（从别人主页跳到详情、评论区等），按 uid 命中
+//
+// 早期版本只有 ②，而自己的主页上模型永远是「我」，uid 永远不等于目标，
+// 于是「已开启 / 未设置」之外永远没有任何效果。
+static volatile BOOL gInMyProfile = NO;
+
+static BOOL PSShouldSpoofUser(id user) {
+    if (!gActive) return NO;
+    if (gInMyProfile) return YES;
+    return PSIsTargetUser(user);
+}
+
 #pragma mark - 主页水印
 
 static const NSInteger kPSWatermarkTag = 0x50534D4B; // 'PSMK'
@@ -134,141 +149,266 @@ static void PSAttachProfileWatermark(UIView *host) {
 - (NSString *)nickname {
     PSTRACE("nickname_L120");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.nickname.length) return gPersona.nickname;
+    if (PSShouldSpoofUser(self) && gPersona.nickname.length) return gPersona.nickname;
     return o;
 }
 
 - (NSString *)signature {
     PSTRACE("signature_L126");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.signature.length) return gPersona.signature;
+    if (PSShouldSpoofUser(self) && gPersona.signature.length) return gPersona.signature;
     return o;
 }
 
 - (NSString *)shortID {
     PSTRACE("shortID_L132");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
+    if (PSShouldSpoofUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)uniqueID {
     PSTRACE("uniqueID_L138");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
+    if (PSShouldSpoofUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)uniqueIDForShow {
     PSTRACE("uniqueIDForShow_L144");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.handle.length) return gPersona.handle;
+    if (PSShouldSpoofUser(self) && gPersona.handle.length) return gPersona.handle;
     return o;
 }
 
 - (NSString *)avatarMedium {
     PSTRACE("avatarMedium_L150");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatarThumb {
     PSTRACE("avatarThumb_L156");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatarLarger {
     PSTRACE("avatarLarger_L162");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatar300 {
     PSTRACE("avatar300_L168");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSString *)avatar168 {
     PSTRACE("avatar168_L174");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return gPersona.avatarURL;
     return o;
 }
 
 - (NSArray *)avatarURLs {
     PSTRACE("avatarURLs_L180");
     NSArray *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.avatarURL.length) return @[gPersona.avatarURL];
+    if (PSShouldSpoofUser(self) && gPersona.avatarURL.length) return @[gPersona.avatarURL];
     return o;
 }
 
 - (NSString *)profileCover {
     PSTRACE("profileCover_L186");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
+    if (PSShouldSpoofUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
     return o;
 }
 
 - (NSString *)whiteProfileCover {
     PSTRACE("whiteProfileCover_L192");
     NSString *o = %orig;
-    if (PSIsTargetUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
+    if (PSShouldSpoofUser(self) && gPersona.coverURL.length) return gPersona.coverURL;
     return o;
 }
 
 - (long long)followerCount {
     PSTRACE("followerCount_L198");
     long long o = %orig;
-    if (PSIsTargetUser(self) && gPersona.followerCount > 0) return gPersona.followerCount;
+    if (PSShouldSpoofUser(self) && gPersona.followerCount > 0) return gPersona.followerCount;
     return o;
 }
 
 - (long long)followingCount {
     PSTRACE("followingCount_L204");
     long long o = %orig;
-    if (PSIsTargetUser(self) && gPersona.followingCount > 0) return gPersona.followingCount;
+    if (PSShouldSpoofUser(self) && gPersona.followingCount > 0) return gPersona.followingCount;
     return o;
 }
 
 - (long long)favoritedCount {
     PSTRACE("favoritedCount_L210");
     long long o = %orig;
-    if (PSIsTargetUser(self) && gPersona.likesCount > 0) return gPersona.likesCount;
+    if (PSShouldSpoofUser(self) && gPersona.likesCount > 0) return gPersona.likesCount;
     return o;
 }
 
 - (long long)friendsCount {
     PSTRACE("friendsCount_L216");
     long long o = %orig;
-    if (PSIsTargetUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
+    if (PSShouldSpoofUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
     return o;
 }
 
 - (long long)friendCount {
     PSTRACE("friendCount_L222");
     long long o = %orig;
-    if (PSIsTargetUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
+    if (PSShouldSpoofUser(self) && gPersona.friendsCount > 0) return gPersona.friendsCount;
     return o;
 }
 
 - (NSString *)followerCountStr {
     PSTRACE("followerCountStr_L228");
     NSString *o = %orig;
-    if (!PSIsTargetUser(self) || gPersona.followerCount <= 0) return o;
+    if (!PSShouldSpoofUser(self) || gPersona.followerCount <= 0) return o;
     return PSFormatCount(gPersona.followerCount);
 }
 
 - (NSString *)totalFavoriteStr {
     PSTRACE("totalFavoriteStr_L234");
     NSString *o = %orig;
-    if (!PSIsTargetUser(self) || gPersona.likesCount <= 0) return o;
+    if (!PSShouldSpoofUser(self) || gPersona.likesCount <= 0) return o;
     return PSFormatCount(gPersona.likesCount);
+}
+
+%end
+
+#pragma mark - 目标采集（「最近浏览的主页」）
+
+// AWEUserModel 实例 / 原始 JSON 字典 → 统一字典。
+// 两条采集路径（网络响应、主页 VC）最后都走这里，应用侧只认一种形状。
+static NSDictionary *PSUserDictFrom(id user) {
+    if (!user) return nil;
+    if ([user isKindOfClass:[NSDictionary class]]) return (NSDictionary *)user;
+
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+
+    id uid = PSFirst(user, @[@"uid", @"userID", @"id_p"]);
+    if (uid) d[@"uid"] = [uid description];
+    id sec = PSFirst(user, @[@"secUid", @"sec_uid"]);
+    if (sec) d[@"sec_uid"] = [sec description];
+
+    id nick = PSFirst(user, @[@"nickname", @"nickName"]);
+    if (nick) d[@"nickname"] = nick;
+    id handle = PSFirst(user, @[@"uniqueID", @"unique_id", @"shortID"]);
+    if (handle) d[@"unique_id"] = handle;
+    id sig = PSFirst(user, @[@"signature"]);
+    if (sig) d[@"signature"] = sig;
+
+    // 头像：优先 URL 数组，其次单个字符串
+    id avs = PSFirst(user, @[@"avatarURLs"]);
+    if ([avs isKindOfClass:[NSArray class]] && [(NSArray *)avs count])
+        d[@"avatar_larger"] = @{ @"url_list": avs };
+    else {
+        id av = PSFirst(user, @[@"avatarLarger", @"avatarMedium", @"avatarThumb"]);
+        if ([av isKindOfClass:[NSString class]] && [(NSString *)av length]) {
+            d[@"avatar"] = av;
+            d[@"avatar_larger"] = @{ @"url_list": @[av] };
+        }
+    }
+
+    id cover = PSFirst(user, @[@"profileCover", @"whiteProfileCover", @"cover"]);
+    if ([cover isKindOfClass:[NSString class]] && [(NSString *)cover length])
+        d[@"cover"] = @[cover];
+    else if ([cover isKindOfClass:[NSArray class]])
+        d[@"cover"] = cover;
+
+    NSArray *countPairs = @[
+        @[@"follower_count", @"followerCount"],
+        @[@"following_count", @"followingCount"],
+        @[@"total_favorited", @"favoritedCount"],
+        @[@"friend_count", @"friendCount", @"friendsCount"],
+    ];
+    for (NSArray *pair in countPairs) {
+        id v = PSFirst(user, [pair subarrayWithRange:NSMakeRange(1, pair.count - 1)]);
+        if (v && v != [NSNull null]) d[pair[0]] = @([v longLongValue]);
+    }
+    return d;
+}
+
+static void PSStoreLastProfile(id user) {
+    NSDictionary *d = PSUserDictFrom(user);
+    if (![d isKindOfClass:[NSDictionary class]]) return;
+    NSString *uid = PSTargetUidOf(d);
+    if (!uid.length) return;
+
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:d forKey:@"ps_last_profile_user"];
+    [ud setObject:uid forKey:@"ps_last_profile_uid"];
+    PSLog(@"last profile captured: uid=%@ nick=%@", uid, d[@"nickname"] ?: @"?");
+}
+
+NSString *PSLastProfileSummary(void) {
+    NSDictionary *d = [[NSUserDefaults standardUserDefaults] objectForKey:@"ps_last_profile_user"];
+    if (![d isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *uid = PSTargetUidOf(d);
+    if (!uid.length) return nil;
+    NSString *nick = [d[@"nickname"] description] ?: @"?";
+    return [NSString stringWithFormat:@"%@ (%@)", nick, uid];
+}
+
+#pragma mark - HOOK: 主页进入 / 离开（替换窗口 + 采集目标）
+
+// 「我的」主页：整页替换窗口打开。
+// 只赋值，不碰任何 IO —— 这些方法由用户切 tab 触发，不在启动路径上。
+%hook AWEUserDetailViewControllerV2
+
+- (void)viewWillAppear:(BOOL)animated {
+    gInMyProfile = YES;
+    PSLog(@"enter my profile");
+    %orig;
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    gInMyProfile = NO;
+}
+
+%end
+
+// 「我的」tab 容器：同样的窗口，覆盖 VC 被复用、viewWillAppear 不重入的情况
+%hook AWEProfileTabContainerViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    gInMyProfile = YES;
+    %orig;
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    gInMyProfile = NO;
+}
+
+%end
+
+// 他人主页：这里才是目标采集点；同时关掉替换窗口，
+// 免得「我的」页残留的标志让别人主页也被整页替换。
+%hook AWEUserHomeViewControllerV2
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    gInMyProfile = NO;
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    id cand = PSFirst(self, @[@"user", @"userModel", @"author", @"awemeAuthor", @"userInfo"]);
+    if (cand) PSStoreLastProfile(cand);
 }
 
 %end
@@ -288,13 +428,8 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
     if (![dict isKindOfClass:[NSDictionary class]]) return;
 
     id user = dict[@"user"] ?: dict[@"user_info"] ?: dict[@"userInfo"];
-    if (![user isKindOfClass:[NSDictionary class]]) return;
-
-    NSString *uid = PSTargetUidOf(user);
-    if (!uid.length) return;
-
-    [[NSUserDefaults standardUserDefaults] setObject:user forKey:@"ps_last_profile_user"];
-    [[NSUserDefaults standardUserDefaults] setObject:uid forKey:@"ps_last_profile_uid"];
+    if (!user) return;
+    PSStoreLastProfile(user);
 }
 
 %hook AWENetworkService
@@ -348,7 +483,7 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
     if (!PSProfileActive()) return;
     id user = PSValue(self, @"user");
     UIView *hostView = PSValue(self, @"view");
-    if (PSIsTargetUser(user)) PSAttachProfileWatermark(hostView);
+    if (PSShouldSpoofUser(user)) PSAttachProfileWatermark(hostView);
 }
 
 %end
@@ -394,31 +529,34 @@ static void PSCaptureProfileFromResponse(id response, NSString *url) {
 
 #pragma mark - 对外 API
 
-BOOL PSApplySpoofFromUser(NSDictionary *user) {
-    if (![user isKindOfClass:[NSDictionary class]]) return NO;
+BOOL PSApplySpoofFromUser(id user) {
+    NSDictionary *d = PSUserDictFrom(user);
+    if (![d isKindOfClass:[NSDictionary class]]) return NO;
 
     PSPersona *p = [PSPersona new];
-    p.uid       = PSTargetUidOf(user);
-    p.secUid    = [PSFirst(user, @[@"sec_uid", @"secUid"]) description];
-    p.nickname  = PSFirst(user, @[@"nickname", @"nickName"]);
-    p.handle    = PSFirst(user, @[@"unique_id", @"shortId", @"uniqueId"]);
-    p.signature = PSFirst(user, @[@"signature"]);
+    p.uid       = PSTargetUidOf(d);
+    p.secUid    = [PSFirst(d, @[@"sec_uid", @"secUid"]) description];
+    p.nickname  = PSFirst(d, @[@"nickname", @"nickName"]);
+    p.handle    = PSFirst(d, @[@"unique_id", @"shortId", @"uniqueId"]);
+    p.signature = PSFirst(d, @[@"signature"]);
 
-    id av = PSFirst(user, @[@"avatar_larger", @"avatar_medium", @"avatar_thumb"]);
+    id av = PSFirst(d, @[@"avatar_larger", @"avatar_medium", @"avatar_thumb", @"avatar"]);
     id avURLs = PSFirst(av, @[@"url_list", @"urlList"]);
     if ([avURLs isKindOfClass:[NSArray class]] && [(NSArray *)avURLs count])
         p.avatarURL = [(NSArray *)avURLs firstObject];
     else if ([av isKindOfClass:[NSString class]])
         p.avatarURL = av;
 
-    id cover = PSFirst(user, @[@"cover_url", @"coverUrl"]);
+    id cover = PSFirst(d, @[@"cover_url", @"coverUrl", @"cover"]);
     if ([cover isKindOfClass:[NSArray class]] && [(NSArray *)cover count])
         p.coverURL = [(NSArray *)cover firstObject];
+    else if ([cover isKindOfClass:[NSString class]])
+        p.coverURL = cover;
 
-    p.followerCount  = [PSFirst(user, @[@"follower_count", @"followerCount"]) longLongValue];
-    p.followingCount = [PSFirst(user, @[@"following_count", @"followingCount"]) longLongValue];
-    p.likesCount     = [PSFirst(user, @[@"total_favorited", @"favoriting_count"]) longLongValue];
-    p.friendsCount   = [PSFirst(user, @[@"friend_count", @"friends_count"]) longLongValue];
+    p.followerCount  = [PSFirst(d, @[@"follower_count", @"followerCount"]) longLongValue];
+    p.followingCount = [PSFirst(d, @[@"following_count", @"followingCount"]) longLongValue];
+    p.likesCount     = [PSFirst(d, @[@"total_favorited", @"favoriting_count"]) longLongValue];
+    p.friendsCount   = [PSFirst(d, @[@"friend_count", @"friends_count", @"friendCount"]) longLongValue];
 
     if (!p.uid.length && !p.secUid.length) return NO;
 

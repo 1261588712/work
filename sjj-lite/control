@@ -1,8 +1,8 @@
 Package: com.sjj.lite
 Name: SJJ Lite
-Version: 1.0.5
+Version: 1.0.6
 Architecture: iphoneos-arm64
-Description: 入口版 — 抖音内悬浮球 + 系统设置面板（PreferenceLoader），主页伪装可用
+Description: 抖音内悬浮球入口 + 主页伪装（我的主页整页替换目标资料）
 Maintainer: YG
 Author: YG
 Section: Tweaks

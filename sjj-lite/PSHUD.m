@@ -77,9 +77,11 @@ static void PSPresentMenu(void) {
     NSString *target = p.uid.length
         ? [NSString stringWithFormat:@"%@ (%@)", p.nickname ?: @"?", p.uid]
         : @"未设置";
+    NSString *last = PSLastProfileSummary() ?: @"无";
 
-    NSString *msg = [NSString stringWithFormat:@"主页伪装：%@\n当前目标：%@\n浏览自己主页时显示目标账号的资料。",
-                     on ? @"已开启" : @"已关闭", target];
+    NSString *msg = [NSString stringWithFormat:
+                     @"主页伪装：%@\n当前目标：%@\n最近浏览：%@\n\n用法：先翻一下对方主页，回来点第二项；之后打开「我的」页就是对方资料。",
+                     on ? @"已开启" : @"已关闭", target, last];
 
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"SJJ Lite"
                                                                   message:msg

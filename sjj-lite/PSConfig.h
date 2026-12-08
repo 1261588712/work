@@ -92,7 +92,8 @@ void PSSend(id obj, NSString *sel, id arg);
 NSString *PSFormatCount(long long n);
 
 /// 主页伪装对外 API
-BOOL PSApplySpoofFromUser(NSDictionary *user);
+BOOL PSApplySpoofFromUser(id user);          // 接受 JSON 字典或 AWEUserModel 实例
+NSString *PSLastProfileSummary(void);       // "昵称 (uid)"，没有则返回 nil
 BOOL PSApplySpoofFromLastProfile(void);
 void PSClearSpoof(void);
 BOOL PSProfileActive(void);
