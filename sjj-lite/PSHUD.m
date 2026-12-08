@@ -104,6 +104,22 @@ static void PSPresentMenu(void) {
         PSShowToast(ok ? @"已应用最近浏览的主页" : @"还没有可用数据，先去翻一下对方主页");
     }]];
 
+    BOOL hasCurrent = (PSCurrentProfileUser() != nil);
+    [sheet addAction:[UIAlertAction actionWithTitle:(hasCurrent ? @"伪装当前主页" : @"伪装当前主页（先翻对方主页）")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *act) {
+        BOOL ok = PSApplySpoofFromCurrentProfile();
+        PSShowToast(ok ? @"已伪装为当前主页" : @"还没有当前主页数据，先翻一下对方主页");
+    }]];
+
+    BOOL btnOn = PSPrefBool(kPSProfileButtonEnabled, YES);
+    [sheet addAction:[UIAlertAction actionWithTitle:(btnOn ? @"他人主页按钮：开" : @"他人主页按钮：关")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *act) {
+        PSPrefSetBool(kPSProfileButtonEnabled, !btnOn);
+        PSShowToast(!btnOn ? @"对方主页菜单里显示伪装按钮" : @"对方主页菜单不再显示伪装按钮");
+    }]];
+
     [sheet addAction:[UIAlertAction actionWithTitle:@"清除伪装"
                                               style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction *act) {
@@ -213,4 +229,95 @@ void PSHUDStart(void) {
     });
 
     PSLog(@"hud started");
+}
+
+#pragma mark - 主页菜单里的伪装按钮
+
+// 别人主页点「···」弹出的面板，顶部是「昵称 + 抖音号」，下面一排分享/私信/举报/拉黑。
+// 这个面板的数据源与 indexPath 强绑定，往里插 cell 会点错行，所以走叠加层：
+// 只往面板 view 上贴一个胶囊按钮，不参与任何布局与复用。
+
+static const NSInteger kPSSpoofBtnTag = 0x50535342; // 'PSSB'
+
+static BOOL PSPanelHasText(UIView *root, NSSet *words, NSInteger depth) {
+    if (!root || depth > 6) return NO;
+
+    NSString *t = nil;
+    if ([root isKindOfClass:[UILabel class]]) {
+        t = [(UILabel *)root text];
+    } else if ([root isKindOfClass:[UIButton class]]) {
+        t = [[(UIButton *)root titleLabel] text];
+    }
+    if (t.length) {
+        for (NSString *w in words) {
+            if ([t containsString:w]) return YES;
+        }
+    }
+    if (root.subviews.count > 80) return NO;
+    for (UIView *sub in root.subviews) {
+        if (PSPanelHasText(sub, words, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+@interface PSMenuSpoofButton : UIButton
+@property (nonatomic, weak) UIViewController *hostVC;
+@end
+
+@implementation PSMenuSpoofButton
+
+- (void)ps_spoofTap {
+    BOOL ok = PSApplySpoofFromCurrentProfile();
+    if (!ok) {
+        PSShowToast(@"没拿到主页数据，重进一次对方主页再点");
+        return;
+    }
+    UIViewController *host = self.hostVC;
+    if (host) [host dismissViewControllerAnimated:YES completion:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        PSShowToast(@"已伪装为这个主页，去「我的」看看");
+    });
+}
+
+@end
+
+void PSHUDAttachSpoofButton(void) {
+    if (!PSPrefBool(kPSProfileButtonEnabled, YES)) return;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (PSInMyProfile()) return;                 // 自己的主页不贴
+            if (!PSCurrentProfileUser()) return;         // 没抓到对方资料不贴
+
+            UIViewController *host = PSTopVC();
+            UIView *v = host.view;
+            if (!v) return;
+            if ([v viewWithTag:kPSSpoofBtnTag]) return;
+
+            static NSSet *words;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                words = [NSSet setWithObjects:@"分享名片", @"发私信", @"举报", @"拉黑",
+                                                  @"设置备注", @"不让他看", nil];
+            });
+            if (!PSPanelHasText(v, words, 0)) return;     // 不是主页「更多」面板
+
+            PSMenuSpoofButton *b = [PSMenuSpoofButton buttonWithType:UIButtonTypeSystem];
+            b.tag = kPSSpoofBtnTag;
+            b.hostVC = host;
+            b.frame = CGRectMake(14, 12, 84, 30);
+            b.layer.cornerRadius = 15;
+            b.layer.masksToBounds = YES;
+            b.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1.0];
+            b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+            [b setTitle:@"伪装主页" forState:UIControlStateNormal];
+            [b setTitleColor:[UIColor colorWithRed:0.10 green:0.45 blue:0.95 alpha:1.0]
+                    forState:UIControlStateNormal];
+            [b addTarget:b action:@selector(ps_spoofTap) forControlEvents:UIControlEventTouchUpInside];
+            b.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
+            [v addSubview:b];
+            PSLog(@"spoof button attached to profile menu %.0fx%.0f", v.bounds.size.width, v.bounds.size.height);
+        }
+    });
 }

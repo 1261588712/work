@@ -48,6 +48,9 @@ static NSString *gTargetUid;
 static NSString *gTargetSecUid;
 static volatile BOOL gActive = NO;
 
+// 当前正在浏览的他人主页资料（内存留一份，菜单按钮点一下就能用）
+static NSDictionary *gCurrentProfileUser;
+
 static void PSReloadPersona(void) {
     PSPersona *p = [PSPersona current];
     gPersona = p;
@@ -107,6 +110,8 @@ static NSString *PSTargetUidOf(id user) {
 // 早期版本只有 ②，而自己的主页上模型永远是「我」，uid 永远不等于目标，
 // 于是「已开启 / 未设置」之外永远没有任何效果。
 static volatile BOOL gInMyProfile = NO;
+
+BOOL PSInMyProfile(void) { return gInMyProfile; }
 
 static BOOL PSShouldSpoofUser(id user) {
     if (!gActive) return NO;
@@ -420,7 +425,66 @@ NSString *PSLastProfileSummary(void) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     id cand = PSFirst(self, @[@"user", @"userModel", @"author", @"awemeAuthor", @"userInfo"]);
-    if (cand) PSStoreLastProfile(cand);
+    if (!cand) return;
+    NSDictionary *d = PSUserDictFrom(cand);
+    if (PSTargetUidOf(d).length) gCurrentProfileUser = d;
+    PSStoreLastProfile(cand);
+}
+
+%end
+
+#pragma mark - HOOK: 更多菜单（把「伪装主页」塞进别人主页的分享面板）
+
+// 三个挂点命中一个即可：ViewModel 构建、横排按钮 cell、竖排列表 cell。
+// 都只做一次 dispatch_async 去贴按钮，本身不碰布局，不参与数据源。
+%hook AWEProfileMoreMenuViewModel
+
+- (void)setupViewModel {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+- (void)setCardModels:(id)models {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+- (void)setBarSectionsModels:(id)models {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+- (void)configWithContext:(id)ctx {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+%end
+
+%hook AWEProfileMenuHorizontalContainerCell
+
+- (void)setModels:(id)models {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+- (void)configWithModel:(id)model user:(id)user {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+%end
+
+%hook AWEProfileMenuVerticalContainerCell
+
+- (void)setModels:(id)models {
+    %orig;
+    PSHUDAttachSpoofButton();
+}
+
+- (void)configWithModel:(id)model viewModel:(id)vm {
+    %orig;
+    PSHUDAttachSpoofButton();
 }
 
 %end
@@ -579,6 +643,18 @@ BOOL PSApplySpoofFromUser(id user) {
     [[NSNotificationCenter defaultCenter] postNotificationName:@"PSProfileChanged" object:nil];
     PSLog(@"profile spoof applied: uid=%@ nick=%@", p.uid, p.nickname);
     return YES;
+}
+
+id PSCurrentProfileUser(void) {
+    return gCurrentProfileUser;
+}
+
+BOOL PSApplySpoofFromCurrentProfile(void) {
+    NSDictionary *d = gCurrentProfileUser;
+    if (!d) return NO;
+    BOOL ok = PSApplySpoofFromUser(d);
+    if (ok) PSLog(@"spoof applied from current profile");
+    return ok;
 }
 
 BOOL PSApplySpoofFromLastProfile(void) {

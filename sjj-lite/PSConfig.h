@@ -104,6 +104,18 @@ BOOL PSIsTargetUser(id user);
 /// hook 函数本身绝不做这些事——启动早期并发调用会死锁。
 void PSProfileSpoofInit(void);
 
+/// 在别人主页的「更多」面板里贴一个「伪装主页」按钮（幂等，任意时机可调）。
+void PSHUDAttachSpoofButton(void);
+
+/// 当前是否停在「我的」主页（替换窗口开着）。
+BOOL PSInMyProfile(void);
+
+/// 当前正在浏览的他人主页资料（没有则 nil）。
+id PSCurrentProfileUser(void);
+
+/// 用「当前正在浏览的主页」作为伪装目标。
+BOOL PSApplySpoofFromCurrentProfile(void);
+
 /// App 内悬浮入口：注册窗口可见通知，在 keyWindow 上挂一个可拖动小球。
 /// 不注册任何 hook，所以不会影响抖音的启动时序。
 void PSHUDStart(void);
