@@ -490,6 +490,12 @@ BOOL PSGiftPlayCurrentSelection(id panelModel, id anchor, NSInteger combo) {
 
 #pragma mark - HOOK: 钻石校验（面板层，4 个方法）
 
+// 整个礼物模块的 hook 放进独立 group：默认不注册，
+// 只有设置里开启礼物伪装后才 %init。
+// 原因：IESLive* 是直播模块的类，很多在冷启动阶段懒加载或未就绪，
+// 过早 hook 会拖住启动流程（表现为卡开屏）。
+%group GiftHooks
+
 %hook IESLiveGiftPanelViewModelSendGiftHelper
 
 - (BOOL)hasPlentyDiamand:(id)arg {
@@ -792,3 +798,14 @@ static void PSGiftInstallEntry(UIViewController *roomVC) {
 }
 
 %end
+
+%end   // 结束 %group GiftHooks
+
+%ctor {
+    // 礼物伪装默认关闭。只有开启后才注册这一组 hook。
+    // 直播类（IESLive*）在冷启动阶段未必就绪，默认不碰它们，
+    // 主页伪装可独立工作。
+    if (PSPrefBool(kPSGiftEnabled, NO)) {
+        %init(GiftHooks);
+    }
+}

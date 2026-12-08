@@ -80,6 +80,15 @@ static void PSInstallProfileButton(UIViewController *vc) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     if (!PSInHostApp()) return;
+
+    // 启动链路观测：记录前 25 个出现的 VC。
+    // 若再次卡屏，日志最后一条就是卡住的位置。
+    static int psVA = 0;
+    if (psVA < 25) {
+        PSLog(@"vda[%d] %@", psVA, NSStringFromClass([self class]));
+        psVA++;
+    }
+
     if (!PSPrefBool(kPSProfileButtonEnabled, YES)) return;
 
     NSString *n = NSStringFromClass([self class]);
@@ -103,8 +112,7 @@ static void PSInstallProfileButton(UIViewController *vc) {
         // 只有主进程才需要初始化配置与 hook 逻辑
         BOOL inAweme = [bid isEqualToString:@"com.ss.iphone.ugc.Aweme"];
         BOOL inSettings = [bid isEqualToString:@"com.apple.Preferences"];
-        PSLog(@"=== sjj-lite loaded in %@ (%@) ===", bid,
-              inAweme ? @"profile spoof + live gift spoof" : @"settings panel");
+        PSLog(@"=== ctor enter: bid=%@ inAweme=%d inSettings=%d ===", bid, inAweme, inSettings);
 
         // 设置面板写的是 Aweme 的偏好域，App 侧的 NSUserDefaults 有缓存，
         // 每次回到前台同步一次，改了设置不用重启抖音
@@ -142,7 +150,9 @@ static void PSInstallProfileButton(UIViewController *vc) {
         if (![d objectForKey:kPSGiftComboStep])
             [d setInteger:1 forKey:kPSGiftComboStep];
 
+        PSLog(@"=== ctor defaults ready, synchronizing ===");
         [d synchronize];
+        PSLog(@"=== ctor done ===");
 
         // 设置面板改完立刻生效：把 defaults 变更转成业务通知
         [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification

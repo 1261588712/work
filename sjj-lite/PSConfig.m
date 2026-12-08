@@ -115,7 +115,19 @@ void PSLog(NSString *fmt, ...) {
     static NSString *path;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        path = @"/var/mobile/Library/Preferences/sjj-lite.log";
+        // rootless 下 /var/mobile/Library/Preferences 未必可写，
+        // 挑第一个可写目录，保证日志一定落盘，便于定位启动卡点。
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *cands = @[
+            @"/var/mobile/Library/Preferences/sjj-lite.log",
+            [NSTemporaryDirectory() stringByAppendingPathComponent:@"sjj-lite.log"],
+            [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/sjj-lite.log"],
+        ];
+        for (NSString *c in cands) {
+            NSString *dir = [c stringByDeletingLastPathComponent];
+            if ([fm isWritableFileAtPath:dir]) { path = c; break; }
+        }
+        if (!path) path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"sjj-lite.log"];
     });
     va_list ap;
     va_start(ap, fmt);
