@@ -198,14 +198,16 @@ static BOOL KWMatchOne(NSString *content, NSString *kw, NSInteger mode, BOOL cas
 }
 
 // 群消息在部分版本里带 "wxid:\n" 前缀，精确/开头匹配会因此打不中
-static NSString *KWStripGroupPrefix(NSString *content, NSString *from) {
+static NSString *KWStripGroupPrefix(NSString *content, NSString *from, NSString *sender) {
     if (!content.length) return content;
     NSRange nl = [content rangeOfString:@"\n"];
     if (nl.location == NSNotFound || nl.location > 64) return content;
     NSString *head = [content substringToIndex:nl.location];
     if (!head.length) return content;
     if ([head containsString:@" "]) return content;
-    if ((from.length && [head isEqualToString:from]) || [head hasSuffix:@":"]) {
+    if ((from.length && [head isEqualToString:from]) ||
+        (sender.length && [head isEqualToString:sender]) ||
+        [head hasSuffix:@":"]) {
         return [content substringFromIndex:nl.location + 1];
     }
     return content;
@@ -533,7 +535,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        KWDiagLog(@"加载完成 · 版本 1.6.0 · domain=com.yg.kwreply");
+        KWDiagLog(@"加载完成 · 版本 2.1.5 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
         KWDiagLog(@"规则 %lu 条 · 总开关=%@",
                   (unsigned long)[[KWStore shared] rules].count,
@@ -572,6 +574,15 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     // ---- 收发双方
     NSString *fromUsr = KWStr(wrap, @"m_nsFromUsr");
     NSString *toUsr   = KWStr(wrap, @"m_nsToUsr");
+    // 群消息：m_nsFromUsr 可能是群 id（xxx@chatroom），真正发信人是 m_nsRealChatUsr
+    //（"群消息的发信人，具体是群里的哪个人"）。之前只看 fromUsr，所有群成员都被当成群本身
+    NSString *realUsr = KWStr(wrap, @"m_nsRealChatUsr");
+    if (!realUsr.length) {
+        @try {
+            id v = [wrap valueForKey:@"m_nsRealChatUsr"];
+            if ([v isKindOfClass:[NSString class]]) realUsr = v;
+        } @catch (NSException *e) {}
+    }
     NSString *local   = KWLocalWxid();
 
     BOOL isSelf = NO;
@@ -585,6 +596,11 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         } @catch (NSException *e) {}
     }
     if (!known) isSelf = (local.length && fromUsr.length && [fromUsr isEqualToString:local]);
+    // 再按真实发信人对一次：群消息 fromUsr 是群 id 时，isSenderFromMsgWrap: 可能认不出来
+    if (!isSelf && local.length) {
+        if (fromUsr.length && [fromUsr isEqualToString:local]) isSelf = YES;
+        if (realUsr.length && [realUsr isEqualToString:local]) isSelf = YES;
+    }
 
     // ---- 群聊判定
     BOOL isGroup = NO;
@@ -597,8 +613,8 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     // ---- 会话 id：GetChatName 最可靠
     NSString *chatId = KWStr(wrap, @"GetChatName");
     if (!chatId.length) {
-        NSString *real = KWStr(wrap, @"m_nsRealChatUsr");
-        if (real.length) chatId = real;
+        if (isGroup && toUsr.length && [toUsr hasSuffix:@"@chatroom"]) chatId = toUsr;
+        else if (realUsr.length && [realUsr hasSuffix:@"@chatroom"]) chatId = realUsr;
     }
     if (!chatId.length) {
         if (isSelf)       chatId = toUsr;
@@ -617,14 +633,23 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     // 会话 id 是 @chatroom，就一定是群 —— 避免群标记取错导致身份过滤被当成私聊跳过
     if (!isGroup && [chatId hasSuffix:@"@chatroom"]) isGroup = YES;
 
-    NSString *sender = isSelf ? (local ?: fromUsr) : fromUsr;
+    // 发送人：群聊必须用 m_nsRealChatUsr（群里的具体成员），私聊才用 fromUsr
+    NSString *sender = nil;
+    if (isSelf) {
+        sender = local ?: fromUsr;
+    } else if (isGroup) {
+        if (realUsr.length && ![realUsr hasSuffix:@"@chatroom"]) sender = realUsr;
+        if (!sender.length && fromUsr.length && ![fromUsr hasSuffix:@"@chatroom"]) sender = fromUsr;
+    } else {
+        sender = fromUsr;
+    }
     if (!sender.length) sender = fromUsr;
 
     // 判定“在不在指定对象里”时把几个可能的会话字段都放进候选集
     NSMutableArray *candidates = [NSMutableArray array];
     NSArray *pool = @[chatId ?: @"",
-                      KWStr(wrap, @"m_nsRealChatUsr") ?: @"",
-                      toUsr ?: @"", fromUsr ?: @"",
+                      realUsr ?: @"",
+                      toUsr ?: @"", fromUsr ?: @"", sender ?: @"",
                       [context isKindOfClass:[NSString class]] ? context : @""];
     for (id c in pool) {
         if ([c isKindOfClass:[NSString class]] && [c length] && ![candidates containsObject:c]) {
@@ -636,7 +661,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     // 键只用「发送人 + 正文」，因为两个 hook 里拿到的会话字段可能不一致
     // 群消息带 "wxid:\n" 前缀，先剥掉再算去重键，否则 preAdd 与 AddMsg 两处的正文
     // 形态不同，会绕过去重、一条消息回两次
-    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
+    NSString *body = KWStripGroupPrefix(rawContent, fromUsr, sender);
     NSString *dedupe = [NSString stringWithFormat:@"%@|%lu",
                         sender ?: @"", (unsigned long)body.hash];
     if (KWSeenRecently(dedupe)) return;
@@ -967,7 +992,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      2.1.0\n"];
+    [s appendFormat:@"版本      2.1.5\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
     [s appendFormat:@"联系人源  %@\n", [KWContactSource sourceSummary]];
 

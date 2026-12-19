@@ -99,7 +99,7 @@ static void KWRegisterEntry(void) {
         inv.target = shared;
         inv.selector = reg;
         NSString *title = @"关键词回复";
-        NSString *ver   = @"2.1.0";
+        NSString *ver   = @"2.1.5";
         NSString *cls   = @"KWSettingVC";
         void *p1 = (__bridge void *)title;
         void *p2 = (__bridge void *)ver;

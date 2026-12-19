@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_2.1.4_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.1.5_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_2.1.4_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.1.5_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -122,6 +122,13 @@ killall -9 WeChat
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
 
+### 2.1.5：修群消息发送人识别（群主/管理员判定、@ 与昵称）
+
+- 真机现象：群里群主（带「群主」标）发的消息被判成普通成员，诊断页里发送人显示成群名、发送人 id 等于群 id（`xxx@chatroom`），指定「只回群主/管理员」的规则永远不回。
+- 根因：群消息的 `CMessageWrap.m_nsFromUsr` 是**群 id**，真正发信的成员在 `m_nsRealChatUsr`（微信定义：群消息的发信人，具体是群里的哪个人）。之前统一把 `fromUsr` 当发送人，等于拿群 id 去比群主/管理员 wxid，必然匹配不上。
+- 修法：`KWEngine handleWrap` 读取 `m_nsRealChatUsr`（取不到再 KVC 兜底）：群聊且非自己发的 → 发送人用 `m_nsRealChatUsr`，空或仍是 `@chatroom` 才退回 `fromUsr`；私聊维持 `fromUsr`；自己发的仍用本机 wxid。`isSelf` 再额外比一次真实发信人（`fromUsr` 是群 id 时分类方法可能认不出）。正文 "wxid://n" 前缀剥离同时比对 `fromUsr` 与真实发送人；会话 id 缺失时群聊优先取 `toUsr`（`@chatroom`）而不是成员 wxid。
+- 诊断页消息详情里的发送人/发送人 id 现在是群成员 wxid 与备注昵称，规则判定里的「群主/管理员」也能正确命中；同时把注册进插件页的版本号从写死的 2.1.0 更新到 2.1.5。
+
 ### 2.1.4：卡片宽度按表格自适应（修各行的卡片/内容宽度不一致）
 
 - 真机现象：同一张卡里，带开关/箭头的行比不带附件的行窄一截（每行右沿参差），附件（开关、箭头）位置也对不齐；预览里是等宽整卡。
@@ -136,7 +143,7 @@ killall -9 WeChat
 - 新做法：每一行 cell 用 `backgroundView = KWGlassSliceView` 画自己那一片卡片——首行圆上角、末行圆下角、中间行直角，同一段的多行无缝拼起来就是一张整卡；位置由 cell 自己的 `contentView.frame` 决定（`setFrame:` 里映射到 contentView 矩形），不再跟表格的 `rectForRow` 抢时机，也不受过渡布局宽度影响。
 - 轮廓线用 CAShapeLayer 只描外轮廓（首行含上边、末行含下边、中间行只有左右竖线），行间没有横线，天然满足「不要分割线」。
 - 选中高亮 `KWGlassSelView` 同样映射到 contentView 矩形，作为 `selectedBackgroundView` 在切片之上、内容之下显示。
-- 产物 dist/com.yg.kwreply_2.1.4_iphoneos-arm64.deb。
+- 产物 dist/com.yg.kwreply_2.1.5_iphoneos-arm64.deb。
 
 ### 2.1.2：修卡片错位/变形（布局结束后统一重算分段卡片）
 
