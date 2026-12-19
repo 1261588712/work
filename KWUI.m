@@ -175,6 +175,8 @@ static void KWAlignAccessory(UITableViewCell *cell) {
         _subLbl.font = [UIFont systemFontOfSize:12.5];
         _subLbl.textColor = [UIColor secondaryLabelColor];
         _subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        _subLbl.adjustsFontSizeToFitWidth = YES;
+        _subLbl.minimumScaleFactor = 0.80;
         _subLbl.hidden = YES;
         [self.contentView addSubview:_subLbl];
     }
@@ -272,6 +274,26 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 
 #pragma mark - KWAvatarCell
 
+static const CGFloat KWAvatarSubFontSize = 12.5;
+static const CGFloat KWAvatarSubMinScale = 0.80;   // 单行最小缩到 0.8 倍（12.5 → 10）
+static const CGFloat KWAvatarAccGap      = 10.0;   // 副标题与开关/箭头之间的间距
+
+/// 副标题可用宽度：表格宽 - 卡片左右边距 - 头像区 - 右侧留白 - 附件（开关 51 + 内缩 14 + 间距）
+static CGFloat KWAvatarSubAvail(CGFloat tableW, CGFloat accW) {
+    CGFloat cardW = MAX(1.0, tableW - 32.0);
+    CGFloat w = cardW - (16.0 + 28.0 + 12.0) - 24.0;
+    if (accW > 0.0) w -= (accW + 14.0 + KWAvatarAccGap);
+    return MAX(40.0, w);
+}
+
+/// 单行 12.5pt 缩到最小比例仍放不下 → 需要两行
+static BOOL KWAvatarSubNeedsTwoLines(NSString *sub, CGFloat avail) {
+    if (!sub.length) return NO;
+    UIFont *f = [UIFont systemFontOfSize:KWAvatarSubFontSize];
+    CGFloat w1 = ceil([sub sizeWithAttributes:@{NSFontAttributeName: f}].width);
+    return (w1 > avail / KWAvatarSubMinScale);
+}
+
 @interface KWAvatarCell ()
 @property (nonatomic, strong) UIImageView *avatarView;
 @property (nonatomic, strong) UILabel     *titleLbl;
@@ -296,9 +318,11 @@ static void KWAlignAccessory(UITableViewCell *cell) {
         [self.contentView addSubview:_titleLbl];
 
         _subLbl = [[UILabel alloc] init];
-        _subLbl.font = [UIFont systemFontOfSize:12.5];
+        _subLbl.font = [UIFont systemFontOfSize:KWAvatarSubFontSize];
         _subLbl.textColor = [UIColor secondaryLabelColor];
         _subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        _subLbl.adjustsFontSizeToFitWidth = YES;
+        _subLbl.minimumScaleFactor = KWAvatarSubMinScale;
         [self.contentView addSubview:_subLbl];
 
         _tickView = [[UIImageView alloc] init];
@@ -321,6 +345,15 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 }
 
 + (CGFloat)height { return 58; }
+
++ (CGFloat)heightForSubtitle:(NSString *)subtitle tableWidth:(CGFloat)tableWidth hasAccessory:(BOOL)hasAccessory {
+    CGFloat tableW = tableWidth > 1.0 ? tableWidth : UIScreen.mainScreen.bounds.size.width;
+    CGFloat avail  = KWAvatarSubAvail(tableW, hasAccessory ? 51.0 : 0.0);
+    if (!KWAvatarSubNeedsTwoLines(subtitle, avail)) return 58.0;
+    // 两行：标题 21 + 副标题 2 行行高 + 上下留白（与单行 58 的留白一致）
+    CGFloat fh = [UIFont systemFontOfSize:KWAvatarSubFontSize].lineHeight;
+    return MAX(58.0, 21.0 + ceil(fh * 2.0) + 19.0);
+}
 
 - (void)refreshAvatar {
     NSString *t = self.avatarText.length ? self.avatarText : self.titleText;
@@ -402,6 +435,12 @@ static void KWAlignAccessory(UITableViewCell *cell) {
     CGFloat left  = x0 + 16 + av + 12;
     CGFloat right = x0 + W - 24;
 
+    // 右侧开关/箭头占位：副标题必须收在它左边，不能再被压住
+    CGFloat accW = 0.0;
+    if (self.accessoryView) {
+        accW = MAX(36.0, self.accessoryView.bounds.size.width);
+        right = MIN(right, x0 + W - 14.0 - accW - KWAvatarAccGap);
+    }
     if (!self.tickView.hidden) {
         self.tickView.frame = CGRectMake(right - 22, (H - 22) / 2.0, 22, 22);
         right -= (22 + 6);
@@ -412,11 +451,34 @@ static void KWAlignAccessory(UITableViewCell *cell) {
         right -= (w + 8);
     }
 
+    CGFloat textW = MAX(40.0, right - left);
+    NSString *sub = self.subLbl.text ?: @"";
+    UIFont *subFont = [UIFont systemFontOfSize:KWAvatarSubFontSize];
+    BOOL two = self.allowsTwoLineSubtitle && KWAvatarSubNeedsTwoLines(sub, textW);
+
+    CGFloat subH;
+    if (two) {
+        // 一行缩到底也放不下：换两行（中文按字折行），行高由 heightForSubtitle 同步加高
+        self.subLbl.numberOfLines = 2;
+        self.subLbl.lineBreakMode = NSLineBreakByCharWrapping;
+        self.subLbl.adjustsFontSizeToFitWidth = NO;
+        self.subLbl.minimumScaleFactor = 1.0;
+        subH = ceil(subFont.lineHeight * 2.0);
+    } else {
+        // 单行：文字长了先自动缩字号（最小 0.8 倍），仍放不下才尾部省略
+        self.subLbl.numberOfLines = 1;
+        self.subLbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        self.subLbl.adjustsFontSizeToFitWidth = YES;
+        self.subLbl.minimumScaleFactor = KWAvatarSubMinScale;
+        subH = 17.0;
+    }
+    self.subLbl.font = subFont;
+
     // 两行文字在行内垂直居中
-    const CGFloat blockH = 21.0 + 17.0;
+    const CGFloat blockH = 21.0 + subH;
     CGFloat y0 = floor((H - blockH) / 2.0);
-    self.titleLbl.frame = CGRectMake(left, y0, right - left, 21);
-    self.subLbl.frame   = CGRectMake(left, y0 + 21, right - left, 17);
+    self.titleLbl.frame = CGRectMake(left, y0, textW, 21);
+    self.subLbl.frame   = CGRectMake(left, y0 + 21, textW, subH);
     KWAlignAccessory(self);
 }
 

@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_2.1.5_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.1.6_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_2.1.5_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.1.6_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -122,6 +122,16 @@ killall -9 WeChat
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
 
+### 2.1.6：规则行副标题自动缩字号 / 换行，不再被开关压住
+
+- 真机现象：首页规则行的副标题（`模糊 · 指定 1 个 · 群主+管理员 · 巨人|100`）太长，直接伸到右边开关底下，末尾被开关盖住。
+- 根因：`KWAvatarCell` 布局副标题时没有给右侧 `accessoryView`（开关 / 箭头）让位，且固定单行 + 尾部截断（`lineBreakMode = TruncatingTail`）。
+- 修法（`KWUI.m / KWUI.h`）：
+  - 副标题可用宽度统一按「表格宽 − 32 − 头像区 56 − 右留白 24 − 附件（开关 51 + 内缩 14 + 间距 10）」计算，`textW` 与行高计算共用同一公式，避免两边不一致。
+  - 单行放不下先**自动缩字号**（`adjustsFontSizeToFitWidth`，最小 0.8 倍：12.5 → 10pt）；缩到底仍放不下且 `allowsTwoLineSubtitle` 开启时**换成两行**（按字折行），行高由 `+heightForSubtitle:tableWidth:hasAccessory:` 同步加高（58 → 约 70），标题+两行副标题仍垂直居中。
+  - 首页规则行开启 `allowsTwoLineSubtitle = YES` 并改用动态行高；对象列表 / 选择页默认仍单行缩字号（行高固定 58）。`KWValueCell` 的副标题也加了同样的单行缩字号兜底。
+- 产物 `com.yg.kwreply_2.1.6_iphoneos-arm64.deb`。
+
 ### 2.1.5：修群消息发送人识别（群主/管理员判定、@ 与昵称）
 
 - 真机现象：群里群主（带「群主」标）发的消息被判成普通成员，诊断页里发送人显示成群名、发送人 id 等于群 id（`xxx@chatroom`），指定「只回群主/管理员」的规则永远不回。
@@ -143,7 +153,7 @@ killall -9 WeChat
 - 新做法：每一行 cell 用 `backgroundView = KWGlassSliceView` 画自己那一片卡片——首行圆上角、末行圆下角、中间行直角，同一段的多行无缝拼起来就是一张整卡；位置由 cell 自己的 `contentView.frame` 决定（`setFrame:` 里映射到 contentView 矩形），不再跟表格的 `rectForRow` 抢时机，也不受过渡布局宽度影响。
 - 轮廓线用 CAShapeLayer 只描外轮廓（首行含上边、末行含下边、中间行只有左右竖线），行间没有横线，天然满足「不要分割线」。
 - 选中高亮 `KWGlassSelView` 同样映射到 contentView 矩形，作为 `selectedBackgroundView` 在切片之上、内容之下显示。
-- 产物 dist/com.yg.kwreply_2.1.5_iphoneos-arm64.deb。
+- 产物 dist/com.yg.kwreply_2.1.6_iphoneos-arm64.deb。
 
 ### 2.1.2：修卡片错位/变形（布局结束后统一重算分段卡片）
 

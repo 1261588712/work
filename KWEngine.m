@@ -535,7 +535,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        KWDiagLog(@"加载完成 · 版本 2.1.5 · domain=com.yg.kwreply");
+        KWDiagLog(@"加载完成 · 版本 2.1.6 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
         KWDiagLog(@"规则 %lu 条 · 总开关=%@",
                   (unsigned long)[[KWStore shared] rules].count,
@@ -992,7 +992,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      2.1.5\n"];
+    [s appendFormat:@"版本      2.1.6\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
     [s appendFormat:@"联系人源  %@\n", [KWContactSource sourceSummary]];
 

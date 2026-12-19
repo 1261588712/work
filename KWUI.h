@@ -46,7 +46,12 @@ typedef NS_ENUM(NSInteger, KWTickState) {
 @property (nonatomic, copy)   NSString *seed;          // 取色种子（默认取标题）
 @property (nonatomic, assign) BOOL      isGroup;       // 群用暖色
 @property (nonatomic, assign) KWTickState tick;
+/// 副标题过长时是否允许换成两行（配合 heightForSubtitle:tableWidth:hasAccessory: 动态行高）；
+/// 默认 NO 只做单行缩字号 + 尾部省略。
+@property (nonatomic, assign) BOOL      allowsTwoLineSubtitle;
 + (CGFloat)height;
+/// 行高：副标题单行优先自动缩字号（最小 0.8 倍）；仍放不下且允许两行时返回两行行高
++ (CGFloat)heightForSubtitle:(NSString *)subtitle tableWidth:(CGFloat)tableWidth hasAccessory:(BOOL)hasAccessory;
 - (void)attachSwitch:(UISwitch *)sw;
 @end
 

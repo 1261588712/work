@@ -1373,7 +1373,13 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
         if (ip.row == 3) return [KWValueCell heightWithSubtitle:YES];   // 诊断与日志（带副标题）
         return [KWValueCell heightWithSubtitle:NO];
     }
-    return _rules.count ? [KWAvatarCell height] : [KWValueCell heightWithSubtitle:NO];
+    if (_rules.count && ip.row < (NSInteger)_rules.count) {
+        KWRule *r = _rules[ip.row];
+        return [KWAvatarCell heightForSubtitle:[r displaySubtitle]
+                                    tableWidth:tv.bounds.size.width
+                                  hasAccessory:YES];
+    }
+    return [KWValueCell heightWithSubtitle:NO];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1422,6 +1428,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     cell.seed = r.ruleId.length ? r.ruleId : r.name;
     cell.isGroup = NO;
     cell.subtitleText = [r displaySubtitle];
+    cell.allowsTwoLineSubtitle = YES;          // 副标题长：先缩字号，仍放不下换两行
     [cell attachSwitch:KWMakeSwitch(r.enabled, self, @selector(toggleRule:), ip.row)];
     return cell;
 }
