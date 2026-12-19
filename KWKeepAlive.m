@@ -28,7 +28,7 @@
 
 static id                         sAssertion   = nil;
 static AVAudioPlayer             *sPlayer      = nil;
-static UIBackgroundTaskIdentifier sTask        = UIBackgroundTaskInvalid;
+static UIBackgroundTaskIdentifier sTask        = 0;   // 0 = 无（UIBackgroundTaskInvalid 不是编译期常量）
 static NSString                  *sOrigCategory = nil;
 static BOOL                       sBegan       = NO;   // 正在后台保活
 static NSInteger                  sRound       = 0;    // 第几次进入后台
@@ -120,9 +120,9 @@ static void KWKeepAliveStopAudio(void) {
 #pragma mark - 2) 后台任务续期
 
 static void KWKeepAliveEndTask(void) {
-    if (sTask == UIBackgroundTaskInvalid) return;
     UIBackgroundTaskIdentifier t = sTask;
-    sTask = UIBackgroundTaskInvalid;
+    sTask = 0;
+    if (t == 0 || t == UIBackgroundTaskInvalid) return;
     @try {
         [[UIApplication sharedApplication] endBackgroundTask:t];
     } @catch (NSException *e) {}
@@ -140,11 +140,11 @@ static void KWKeepAliveBeginTask(void) {
         if (cur != UIBackgroundTaskInvalid) {
             @try { [[UIApplication sharedApplication] endBackgroundTask:cur]; } @catch (NSException *e) {}
         }
-        if (sTask == cur) sTask = UIBackgroundTaskInvalid;
+        if (sTask == cur) sTask = 0;
         // 到期：再申请一个，尽量续上
         if (sBegan) KWKeepAliveBeginTask();
     }];
-    sTask = t;
+    sTask = (t == UIBackgroundTaskInvalid) ? 0 : t;
 }
 
 /// 每 20 秒换一个新的后台任务（旧任务在到期前主动结束）
