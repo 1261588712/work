@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_2.1.1_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.1.2_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_2.1.1_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.1.2_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,12 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 2.1.2：修卡片错位/变形（布局结束后统一重算分段卡片）
+
+- 真机反馈首页卡片错位：全局卡只盖到第 4 行一半且右侧变窄，规则卡跑到「规则」标题上、规则行反而没底。
+- 根因：卡片矩形是在 `willDisplayCell` 里算的，此时表格可能还在过渡布局（宽度/头尾高度未定稿），`rectForRow` 与 `contentView` 都是中间值；布局定稿后又没有新 cell 显示，卡片就不再重算。
+- 修法：给 `UITableView` 的 `layoutSubviews` 装一次钩子（只对 `KWGlassTable` 标过的表生效），每次表格布局完成后 `KWGlassSync` 按当前 `rectForRow` 统一重算所有段卡片；`KWGlassCell` 只管透明底与选中高亮圆角，同时触发一次同步。卡片宽高改以行矩形为准，可见 cell 的 contentView 更窄时才用它。
 
 ### 2.1.1：去掉组内分割线
 

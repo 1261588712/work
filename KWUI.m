@@ -792,6 +792,17 @@ void KWInstallGlass(UIViewController *vc) {
     KWInstallSwipeBack(vc);
 }
 
+#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，无组内分割线）
+
+static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
+static const void *kKWGlassOnKey = &kKWGlassOnKey;
+static const void *kKWGlassSyncingKey = &kKWGlassSyncingKey;
+
+static void KWGlassSync(UITableView *tv);
+static void KWInstallGlassLayoutHook(void);
+@class KWGlassGroupView;
+static NSMutableDictionary<NSNumber *, KWGlassGroupView *> *KWGlassGroupsOf(UITableView *tv);
+
 void KWGlassTable(UITableView *tv) {
     if (!tv) return;
     tv.backgroundColor = [UIColor clearColor];
@@ -801,11 +812,37 @@ void KWGlassTable(UITableView *tv) {
     if ([tv respondsToSelector:shp]) {
         ((void (*)(id, SEL, double))objc_msgSend)(tv, shp, 0.0);
     }
+    objc_setAssociatedObject(tv, kKWGlassOnKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    KWGlassGroupsOf(tv);
+    KWInstallGlassLayoutHook();
 }
 
-#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，无组内分割线）
+// 在表格自己的 layoutSubviews 之后统一重算所有分段的卡片位置：
+// 避免在 willDisplayCell 里取的 rect 来自过渡布局（宽度/头部高度未定稿）导致卡片错位、变形
+static void (*kKWGlassOrigLayout)(id, SEL) = NULL;
 
-static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
+static void KWGlassLayoutSwiz(id self, SEL _cmd) {
+    if (kKWGlassOrigLayout) kKWGlassOrigLayout(self, _cmd);
+    UITableView *tv = (UITableView *)self;
+    if (!objc_getAssociatedObject(tv, kKWGlassOnKey)) return;
+    KWGlassSync(tv);
+}
+
+static void KWInstallGlassLayoutHook(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class cls = [UITableView class];
+        SEL sel = @selector(layoutSubviews);
+        Method m = class_getInstanceMethod(cls, sel);
+        if (!m) return;
+        IMP orig = method_getImplementation(m);
+        const char *types = method_getTypeEncoding(m);
+        if (!class_addMethod(cls, sel, (IMP)KWGlassLayoutSwiz, types)) {
+            orig = method_setImplementation(m, (IMP)KWGlassLayoutSwiz);
+        }
+        kKWGlassOrigLayout = (void (*)(id, SEL))orig;
+    });
+}
 
 @interface KWGlassGroupView : UIView
 @end
@@ -918,6 +955,61 @@ static NSMutableDictionary<NSNumber *, KWGlassGroupView *> *KWGlassGroupsOf(UITa
     return d;
 }
 
+// 统一按表格当前布局重算每一段的卡片矩形。
+// 之前是在 willDisplayCell 里取 rect：那时表格可能还在过渡布局（宽度/头尾高度未定稿），
+// rect 与实际最终位置不一致，卡片就歪了/错位/宽度不对；且之后没有新 cell 显示就不会再算。
+static void KWGlassSync(UITableView *tv) {
+    if (!tv) return;
+    NSMutableDictionary<NSNumber *, KWGlassGroupView *> *groups = KWGlassGroupsOf(tv);
+    if (!groups) return;
+    if (objc_getAssociatedObject(tv, kKWGlassSyncingKey)) return;
+    objc_setAssociatedObject(tv, kKWGlassSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSInteger ns = (NSInteger)[tv numberOfSections];
+    CGFloat tvW = tv.bounds.size.width;
+    if (tvW < 1.0) tvW = tv.frame.size.width;
+    if (tvW < 1.0) { objc_setAssociatedObject(tv, kKWGlassSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+
+    for (NSNumber *k in groups.allKeys) {
+        if (k.integerValue < 0 || k.integerValue >= ns) groups[k].hidden = YES;
+    }
+    for (NSInteger s = 0; s < ns; s++) {
+        NSInteger rows = [tv numberOfRowsInSection:s];
+        KWGlassGroupView *g = groups[@(s)];
+        if (rows <= 0) { g.hidden = YES; continue; }
+        if (!g) {
+            g = [[KWGlassGroupView alloc] initWithFrame:CGRectZero];
+            groups[@(s)] = g;
+        }
+        if (g.superview != tv) [tv insertSubview:g atIndex:0];
+
+        NSIndexPath *ip0 = [NSIndexPath indexPathForRow:0 inSection:s];
+        NSIndexPath *ip1 = [NSIndexPath indexPathForRow:rows - 1 inSection:s];
+        CGRect r0 = [tv rectForRowAtIndexPath:ip0];
+        CGRect r1 = [tv rectForRowAtIndexPath:ip1];
+        if (r0.size.height < 1.0 && r1.size.height < 1.0) { g.hidden = YES; continue; }
+
+        CGFloat x = r0.origin.x, w = r0.size.width;
+        UITableViewCell *c0 = [tv cellForRowAtIndexPath:ip0];
+        if (c0 && c0.contentView) {
+            CGRect cv = [c0.contentView convertRect:c0.contentView.bounds toView:tv];
+            if (cv.size.width >= 40.0 && cv.size.width < tvW - 2.0) { x = cv.origin.x; w = cv.size.width; }
+        }
+        if (w >= tvW - 2.0 || w < 40.0) {          // cell/contentView 铺满全宽：退回 16pt 边距
+            x = 16.0;
+            w = MAX(1.0, tvW - 32.0);
+        }
+        CGFloat top = r0.origin.y;
+        CGFloat bottom = CGRectGetMaxY(r1);
+        g.frame = CGRectMake(x, top, w, MAX(1.0, bottom - top));
+        [g setNeedsLayout];
+        g.hidden = NO;
+        [tv sendSubviewToBack:g];
+    }
+
+    objc_setAssociatedObject(tv, kKWGlassSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     if (!cell) return;
     cell.backgroundConfiguration = nil;
@@ -926,51 +1018,15 @@ void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     cell.backgroundView = nil;
 
     if (!tv || !ip) { cell.selectedBackgroundView = nil; return; }
+    objc_setAssociatedObject(tv, kKWGlassOnKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    KWInstallGlassLayoutHook();
+    KWGlassGroupsOf(tv);
+
     NSInteger rows = [tv numberOfRowsInSection:ip.section];
     if (rows <= 0) { cell.selectedBackgroundView = nil; return; }
 
-    NSMutableDictionary<NSNumber *, KWGlassGroupView *> *groups = KWGlassGroupsOf(tv);
-    NSNumber *key = @(ip.section);
-    KWGlassGroupView *g = groups[key];
-    if (!g) {
-        g = [[KWGlassGroupView alloc] initWithFrame:CGRectZero];
-        groups[key] = g;
-        [tv insertSubview:g atIndex:0];
-    }
-    if (g.superview != tv) [tv insertSubview:g atIndex:0];
-    g.hidden = NO;
-
-    // 一张卡覆盖整段：首行到末行
-    CGRect r0 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:ip.section]];
-    CGRect r1 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:rows - 1 inSection:ip.section]];
-    CGRect cv = [cell.contentView convertRect:cell.contentView.bounds toView:tv];
-    CGFloat x = cv.origin.x, w = cv.size.width;
-    if (w >= tv.bounds.size.width - 2.0 || w < 40.0) {      // contentView 铺满时退回 16pt 边距
-        x = 16.0;
-        w = MAX(1.0, tv.bounds.size.width - 32.0);
-    }
-    CGFloat top = r0.origin.y;
-    CGFloat bottom = CGRectGetMaxY(r1);
-    g.frame = CGRectMake(x, top, w, MAX(1.0, bottom - top));
-    [g setNeedsLayout];
-    [tv sendSubviewToBack:g];
-
-    // 其它段：保持高度同步；已不存在的段隐藏
-    for (NSNumber *k in groups.allKeys) {
-        if (k.integerValue == ip.section) continue;
-        KWGlassGroupView *gg = groups[k];
-        if (k.integerValue < 0 || k.integerValue >= (NSInteger)[tv numberOfSections]) { gg.hidden = YES; continue; }
-        NSInteger n = [tv numberOfRowsInSection:k.integerValue];
-        if (n <= 0) { gg.hidden = YES; continue; }
-        CGRect a = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:k.integerValue]];
-        CGRect b = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:n - 1 inSection:k.integerValue]];
-        CGRect f = gg.frame;
-        if (f.size.width < 1.0) { f.origin.x = a.origin.x; f.size.width = a.size.width; }
-        f.origin.y = a.origin.y;
-        f.size.height = MAX(1.0, CGRectGetMaxY(b) - a.origin.y);
-        gg.frame = f;
-        gg.hidden = NO;
-    }
+    // 卡片位置等表格完成本轮布局后在 layoutSubviews 里统一重算；这里先同步一次当前最佳值
+    KWGlassSync(tv);
 
     // 选中高亮：圆角跟着行在组里的位置（首行圆上、末行圆下）
     if (cell.selectionStyle != UITableViewCellSelectionStyleNone) {
