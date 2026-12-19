@@ -5,8 +5,9 @@
 
 #import <UIKit/UIKit.h>
 
-/// 强调色（微信绿）、警告色、错误色
+/// 强调色（系统蓝）、成功绿、警告橙、错误红
 UIColor *KWColorAccent(void);
+UIColor *KWColorOK(void);
 UIColor *KWColorWarn(void);
 UIColor *KWColorBad(void);
 

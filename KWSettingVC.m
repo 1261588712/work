@@ -136,13 +136,13 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
             a[NSForegroundColorAttributeName] = [UIColor secondaryLabelColor];
         } else if ([trim containsString:@"已回复"]) {
             a[NSFontAttributeName] = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-            a[NSForegroundColorAttributeName] = KWColorAccent();
+            a[NSForegroundColorAttributeName] = KWColorOK();
         } else if ([trim containsString:@"⚠️"] || [trim containsString:@"没命中"] ||
                    [trim containsString:@"跳过"] || [trim containsString:@"只回"] ||
                    [trim containsString:@"查不到"] || [trim containsString:@"为空"]) {
             a[NSForegroundColorAttributeName] = KWColorWarn();
         } else if ([trim hasPrefix:@"·"] && ([trim containsString:@"✓"] || [trim containsString:@"命中"])) {
-            a[NSForegroundColorAttributeName] = KWColorAccent();
+            a[NSForegroundColorAttributeName] = KWColorOK();
         } else if ([trim hasPrefix:@"·"]) {
             a[NSForegroundColorAttributeName] = [UIColor secondaryLabelColor];
         }
@@ -1092,8 +1092,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
     KWField *f = _sections[ip.section][ip.row];
     if (f.kind == KWFieldSwitch) return [KWValueCell heightWithSubtitle:f.hint.length > 0];
-    if (f.kind == KWFieldUser)   return [self idsFor:f].count ? 58 : 48;
-    return 48;
+    if (f.kind == KWFieldUser)   return [KWValueCell heightWithSubtitle:[self idsFor:f].count > 0];
+    return [KWValueCell heightWithSubtitle:NO];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1365,11 +1365,11 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.section == 0) {
-        if (ip.row == 1) return 56;   // 带副标题
-        if (ip.row == 3) return 56;   // 诊断与日志（带副标题）
-        return 48;
+        if (ip.row == 1) return [KWValueCell heightWithSubtitle:YES];   // 带副标题
+        if (ip.row == 3) return [KWValueCell heightWithSubtitle:YES];   // 诊断与日志（带副标题）
+        return [KWValueCell heightWithSubtitle:NO];
     }
-    return _rules.count ? [KWAvatarCell height] : 56;
+    return _rules.count ? [KWAvatarCell height] : [KWValueCell heightWithSubtitle:NO];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {

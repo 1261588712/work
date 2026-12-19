@@ -9,18 +9,16 @@
 
 #pragma mark - 颜色 / 头像
 
-static UIColor *KWAdaptive(CGFloat r, CGFloat g, CGFloat b) {
+UIColor *KWColorAccent(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) {
-        if (t.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:MIN(1.0, r + 0.08) green:MIN(1.0, g + 0.06) blue:MIN(1.0, b + 0.08) alpha:1];
-        }
-        return [UIColor colorWithRed:r green:g blue:b alpha:1];
+        if (t.userInterfaceStyle == UIUserInterfaceStyleDark)
+            return [UIColor colorWithRed:0.04 green:0.52 blue:1.00 alpha:1];   // #0A84FF
+        return [UIColor colorWithRed:0.00 green:0.48 blue:1.00 alpha:1];       // #007AFF
     }];
 }
-
-UIColor *KWColorAccent(void) { return KWAdaptive(0.03, 0.70, 0.38); }
-UIColor *KWColorWarn(void)   { return [UIColor systemOrangeColor]; }
-UIColor *KWColorBad(void)    { return [UIColor systemRedColor]; }
+UIColor *KWColorOK(void)   { return [UIColor systemGreenColor]; }
+UIColor *KWColorWarn(void) { return [UIColor systemOrangeColor]; }
+UIColor *KWColorBad(void)  { return [UIColor systemRedColor]; }
 
 static NSUInteger KWStableHash(NSString *s) {
     NSUInteger h = 5381;
@@ -32,10 +30,10 @@ static NSArray<UIColor *> *KWAvatarPalette(BOOL isGroup) {
     static NSArray<UIColor *> *cool, *warm;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        cool = @[[UIColor systemBlueColor], [UIColor systemTealColor], [UIColor systemIndigoColor],
-                 [UIColor systemGreenColor], [UIColor systemCyanColor], [UIColor systemPurpleColor]];
-        warm = @[[UIColor systemOrangeColor], [UIColor systemPinkColor], [UIColor systemRedColor],
-                 [UIColor systemPurpleColor], [UIColor systemIndigoColor], [UIColor systemTealColor]];
+        cool = @[[UIColor systemBlueColor], [UIColor systemIndigoColor], [UIColor systemTealColor],
+                 [UIColor systemPurpleColor], [UIColor systemBlueColor], [UIColor systemIndigoColor]];
+        warm = @[[UIColor systemOrangeColor], [UIColor systemPurpleColor], [UIColor systemPinkColor],
+                 [UIColor systemIndigoColor], [UIColor systemTealColor], [UIColor systemBlueColor]];
     });
     return isGroup ? warm : cool;
 }
@@ -88,6 +86,31 @@ UIViewController *KWTopMostVC(void) {
     return vc;
 }
 
+#pragma mark - 附件对齐（开关 / 箭头离卡片右边缘 14pt）
+
+static UIImageView *KWChevronView(void) {
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right"]];
+    iv.preferredSymbolConfiguration = [UIImageSymbolConfiguration configurationWithPointSize:14
+                                                                                    weight:UIImageSymbolWeightSemibold];
+    iv.tintColor = [UIColor tertiaryLabelColor];
+    iv.contentMode = UIViewContentModeScaleAspectFit;
+    [iv sizeToFit];
+    return iv;
+}
+
+static void KWAlignAccessory(UITableViewCell *cell) {
+    UIView *av = cell.accessoryView;
+    if (!av) return;
+    CGRect cv = cell.contentView.frame;
+    CGRect b  = cell.bounds;
+    // 卡片右沿：与 KWGlassRowView 的收拢规则保持一致
+    CGFloat x1 = CGRectGetMaxX(cv) < b.size.width - 2.0 ? CGRectGetMaxX(cv) : b.size.width - 10.0;
+    CGRect f = av.frame;
+    if (f.size.width < 1.0) return;
+    f.origin.x = x1 - 14.0 - f.size.width;
+    av.frame = f;
+}
+
 #pragma mark - KWValueCell
 
 @interface KWValueCell ()
@@ -104,7 +127,7 @@ UIViewController *KWTopMostVC(void) {
     self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuseIdentifier];
     if (self) {
         _iconBox = [[UIView alloc] init];
-        _iconBox.layer.cornerRadius = 7;
+        _iconBox.layer.cornerRadius = 8;
         _iconBox.backgroundColor = [UIColor systemGrayColor];
         [self.contentView addSubview:_iconBox];
 
@@ -170,16 +193,22 @@ UIViewController *KWTopMostVC(void) {
 
 - (void)setShowChevron:(BOOL)v {
     _showChevron = v;
-    self.accessoryType = v ? UITableViewCellAccessoryDisclosureIndicator : UITableViewCellAccessoryNone;
+    self.accessoryType = UITableViewCellAccessoryNone;
+    if (v) {
+        self.accessoryView = KWChevronView();
+    } else if ([self.accessoryView isKindOfClass:[UIImageView class]]) {
+        self.accessoryView = nil;
+    }
 }
 
 - (void)attachSwitch:(UISwitch *)sw {
+    self.accessoryType = UITableViewCellAccessoryNone;
     self.accessoryView = sw;
     self.selectionStyle = UITableViewCellSelectionStyleNone;
 }
 
 + (CGFloat)heightWithSubtitle:(BOOL)hasSubtitle {
-    return hasSubtitle ? 56 : 48;
+    return hasSubtitle ? 58 : 50;
 }
 
 - (void)layoutSubviews {
@@ -191,12 +220,15 @@ UIViewController *KWTopMostVC(void) {
     self.iconView.frame = CGRectMake(6, 6, 16, 16);
 
     CGFloat left  = 16 + 28 + 12;
-    CGFloat right = W - 12;
+    CGFloat right = W - 24;                    // 卡片右沿在 W-10，文字再留 14
+    if (self.accessoryView) {                  // 开关 / 箭头：给它让位
+        right = MIN(right, W - 24 - self.accessoryView.bounds.size.width - 10);
+    }
 
     if (self.valueLbl.hidden) {
         self.valueLbl.frame = CGRectZero;
     } else {
-        CGFloat maxVW = W * 0.56;
+        CGFloat maxVW = MIN(W * 0.56, MAX(40.0, right - left - 30));
         CGSize vs = [self.valueLbl sizeThatFits:CGSizeMake(10000, 20)];
         CGFloat vw = MIN(ceil(vs.width), maxVW);
         self.valueLbl.frame = CGRectMake(right - vw, (H - 20) / 2.0, vw, 20);
@@ -204,12 +236,15 @@ UIViewController *KWTopMostVC(void) {
     }
 
     if (!self.subLbl.hidden) {
-        self.titleLbl.frame = CGRectMake(left, 8, right - left, 22);
-        self.subLbl.frame   = CGRectMake(left, 30, W - left - 12, 17);
+        const CGFloat blockH = 21.0 + 18.0;
+        CGFloat y0 = floor((H - blockH) / 2.0);
+        self.titleLbl.frame = CGRectMake(left, y0, right - left, 21);
+        self.subLbl.frame   = CGRectMake(left, y0 + 21, right - left, 18);
     } else {
         self.titleLbl.frame = CGRectMake(left, (H - 22) / 2.0, right - left, 22);
         self.subLbl.frame   = CGRectZero;
     }
+    KWAlignAccessory(self);
 }
 
 @end
@@ -264,7 +299,7 @@ UIViewController *KWTopMostVC(void) {
     return self;
 }
 
-+ (CGFloat)height { return 56; }
++ (CGFloat)height { return 58; }
 
 - (void)refreshAvatar {
     NSString *t = self.avatarText.length ? self.avatarText : self.titleText;
@@ -344,7 +379,7 @@ UIViewController *KWTopMostVC(void) {
     self.avatarView.frame = CGRectMake(16, (H - av) / 2.0, av, av);
 
     CGFloat left  = 16 + av + 12;
-    CGFloat right = W - 12;
+    CGFloat right = W - 24;
 
     if (!self.tickView.hidden) {
         self.tickView.frame = CGRectMake(right - 22, (H - 22) / 2.0, 22, 22);
@@ -357,10 +392,11 @@ UIViewController *KWTopMostVC(void) {
     }
 
     // 两行文字在行内垂直居中
-    const CGFloat blockH = 21.0 + 1.0 + 16.0;
+    const CGFloat blockH = 21.0 + 17.0;
     CGFloat y0 = floor((H - blockH) / 2.0);
     self.titleLbl.frame = CGRectMake(left, y0, right - left, 21);
-    self.subLbl.frame   = CGRectMake(left, y0 + 22, right - left, 16);
+    self.subLbl.frame   = CGRectMake(left, y0 + 21, right - left, 17);
+    KWAlignAccessory(self);
 }
 
 @end
@@ -413,7 +449,7 @@ UIViewController *KWTopMostVC(void) {
         self.dot.backgroundColor = KWColorWarn();
         self.valueLbl.textColor = KWColorWarn();
     } else {
-        self.dot.backgroundColor = KWColorAccent();
+        self.dot.backgroundColor = KWColorOK();
         self.valueLbl.textColor = [UIColor secondaryLabelColor];
     }
     [self setNeedsLayout];
@@ -449,7 +485,8 @@ UIViewController *KWTopMostVC(void) {
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuseIdentifier];
     if (self) {
-        self.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        self.accessoryType = UITableViewCellAccessoryNone;
+        self.accessoryView = KWChevronView();
 
         _senderLbl = [[UILabel alloc] init];
         _senderLbl.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
@@ -524,6 +561,11 @@ UIViewController *KWTopMostVC(void) {
     return self;
 }
 
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    KWAlignAccessory(self);
+}
+
 - (void)configureWithEvent:(NSDictionary *)ev {
     static NSDateFormatter *df = nil;
     static dispatch_once_t once;
@@ -559,7 +601,7 @@ UIViewController *KWTopMostVC(void) {
     UIColor *c;
     if (replied) {
         if (ev[@"sendOK"] && ![ev[@"sendOK"] boolValue]) c = KWColorBad();
-        else c = KWColorAccent();
+        else c = KWColorOK();
     } else {
         c = [UIColor secondaryLabelColor];
     }
@@ -573,16 +615,16 @@ UIViewController *KWTopMostVC(void) {
 
 static UIColor *KWGlassFill(UITraitCollection *tc, BOOL strong) {
     if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-        return [UIColor colorWithWhite:1.0 alpha:(strong ? 0.11 : 0.065)];
+        return [UIColor colorWithWhite:1.0 alpha:(strong ? 0.14 : 0.10)];
     }
-    return [UIColor colorWithWhite:1.0 alpha:(strong ? 0.74 : 0.50)];
+    return [UIColor colorWithWhite:1.0 alpha:(strong ? 0.78 : 0.62)];
 }
 
 static UIColor *KWGlassStroke(UITraitCollection *tc) {
     if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-        return [UIColor colorWithWhite:1.0 alpha:0.16];
+        return [UIColor colorWithWhite:1.0 alpha:0.15];
     }
-    return [UIColor colorWithWhite:1.0 alpha:0.88];
+    return [UIColor colorWithWhite:1.0 alpha:0.80];
 }
 
 static BOOL KWGlassDark(UITraitCollection *tc) {
@@ -602,34 +644,34 @@ static UIImage *KWGlassDrawWallpaper(CGSize size, BOOL dark) {
         CGFloat W = s.width, H = s.height;
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
 
-        // 1) 底色
+        // 1) 底色：浅色 = 淡蓝 → 灰白 → 淡粉；深色 = 墨蓝 → 深紫黑
         NSArray *base;
         if (dark) {
-            base = @[(__bridge id)[UIColor colorWithRed:0.070 green:0.090 blue:0.130 alpha:1].CGColor,
-                     (__bridge id)[UIColor colorWithRed:0.086 green:0.104 blue:0.145 alpha:1].CGColor,
-                     (__bridge id)[UIColor colorWithRed:0.110 green:0.096 blue:0.130 alpha:1].CGColor];
+            base = @[(__bridge id)[UIColor colorWithRed:0.043 green:0.055 blue:0.086 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithRed:0.059 green:0.071 blue:0.118 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithRed:0.082 green:0.063 blue:0.102 alpha:1].CGColor];
         } else {
-            base = @[(__bridge id)[UIColor colorWithRed:0.902 green:0.945 blue:1.000 alpha:1].CGColor,
-                     (__bridge id)[UIColor colorWithRed:0.960 green:0.966 blue:0.988 alpha:1].CGColor,
-                     (__bridge id)[UIColor colorWithRed:0.996 green:0.925 blue:0.902 alpha:1].CGColor];
+            base = @[(__bridge id)[UIColor colorWithRed:0.875 green:0.925 blue:1.000 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithRed:0.952 green:0.953 blue:0.985 alpha:1].CGColor,
+                     (__bridge id)[UIColor colorWithRed:0.995 green:0.933 blue:0.945 alpha:1].CGColor];
         }
         CGGradientRef g = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)base, NULL);
         CGContextDrawLinearGradient(c, g, CGPointMake(0, 0), CGPointMake(0, H), 0);
         CGGradientRelease(g);
 
-        // 2) 色团（中心、半径[相对长边]、透明度、RGB）
+        // 2) 色团：蓝（左上）/ 紫（右上）/ 玫红（左下）/ 天蓝（右下）—— 只走蓝紫粉色系，不再混出黄绿灰
         const CGFloat blobs[2][4][7] = {
             { // light
-                { 0.08, 0.06, 0.92, 0.88, 0.62, 0.79, 1.00 },
-                { 0.98, 0.26, 0.78, 0.72, 0.82, 0.74, 1.00 },
-                { 0.06, 0.94, 0.88, 0.80, 1.00, 0.76, 0.66 },
-                { 0.96, 0.92, 0.74, 0.62, 0.74, 0.94, 0.86 },
+                { 0.06, -0.02, 0.95, 0.62, 0.45, 0.68, 1.00 },
+                { 1.04,  0.30, 0.85, 0.46, 0.60, 0.50, 1.00 },
+                { -0.02, 1.02, 0.90, 0.40, 1.00, 0.62, 0.72 },
+                { 1.02,  1.02, 0.80, 0.30, 0.48, 0.82, 0.96 },
             },
             { // dark
-                { 0.10, 0.08, 0.90, 0.80, 0.13, 0.28, 0.58 },
-                { 0.98, 0.30, 0.76, 0.70, 0.28, 0.20, 0.50 },
-                { 0.08, 0.96, 0.84, 0.55, 0.42, 0.20, 0.28 },
-                { 0.96, 0.92, 0.70, 0.50, 0.08, 0.36, 0.36 },
+                { 0.08, -0.02, 0.95, 0.55, 0.22, 0.34, 0.88 },
+                { 1.04,  0.30, 0.85, 0.44, 0.46, 0.26, 0.72 },
+                { -0.02, 1.02, 0.90, 0.40, 0.58, 0.22, 0.38 },
+                { 1.02,  1.02, 0.80, 0.32, 0.12, 0.46, 0.58 },
             },
         };
         int di = dark ? 1 : 0;
@@ -644,11 +686,11 @@ static UIImage *KWGlassDrawWallpaper(CGSize size, BOOL dark) {
         }
 
         // 3) 中心柔光
-        NSArray *glow = @[(__bridge id)[UIColor colorWithWhite:1 alpha:(dark ? 0.05 : 0.50)].CGColor,
+        NSArray *glow = @[(__bridge id)[UIColor colorWithWhite:1 alpha:(dark ? 0.05 : 0.30)].CGColor,
                           (__bridge id)[UIColor colorWithWhite:1 alpha:0].CGColor];
         CGGradientRef gg = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)glow, NULL);
         CGPoint gc = CGPointMake(0.5 * W, 0.42 * H);
-        CGContextDrawRadialGradient(c, gg, gc, 0, gc, 0.8 * MAX(W, H), kCGGradientDrawsAfterEndLocation);
+        CGContextDrawRadialGradient(c, gg, gc, 0, gc, 0.75 * MAX(W, H), kCGGradientDrawsAfterEndLocation);
         CGGradientRelease(gg);
 
         CGColorSpaceRelease(cs);
@@ -702,18 +744,21 @@ UIView *KWGlassBackdrop(CGRect frame) {
     return v;
 }
 
-static void KWGlassStyleNav(UIViewController *vc) {
+void KWGlassRestyleNav(UIViewController *vc) {
+    if (!vc) return;
     UINavigationController *nav = vc.navigationController;
     {
         UINavigationBarAppearance *ap = [[UINavigationBarAppearance alloc] init];
         [ap configureWithTransparentBackground];
         ap.backgroundColor = [UIColor clearColor];
         ap.shadowColor = [UIColor clearColor];
-        ap.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:18 weight:UIFontWeightBold],
+        ap.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold],
                                    NSForegroundColorAttributeName: [UIColor labelColor]};
         UIBarButtonItemAppearance *btn = [[UIBarButtonItemAppearance alloc] init];
         btn.normal.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightMedium],
-                                           NSForegroundColorAttributeName: [UIColor labelColor]};
+                                           NSForegroundColorAttributeName: KWColorAccent()};
+        btn.highlighted.titleTextAttributes = @{NSFontAttributeName: [UIFont systemFontOfSize:16 weight:UIFontWeightMedium],
+                                                NSForegroundColorAttributeName: [KWColorAccent() colorWithAlphaComponent:0.45]};
         ap.buttonAppearance = btn;
         ap.doneButtonAppearance = btn;
         ap.backButtonAppearance = btn;
@@ -722,7 +767,7 @@ static void KWGlassStyleNav(UIViewController *vc) {
         vc.navigationItem.compactAppearance = ap;
     }
     if (nav) {
-        nav.navigationBar.tintColor = [UIColor labelColor];
+        nav.navigationBar.tintColor = KWColorAccent();
         nav.navigationBar.translucent = YES;
     }
 }
@@ -743,7 +788,7 @@ void KWInstallGlass(UIViewController *vc) {
             [vc.view insertSubview:bg atIndex:0];
         }
     }
-    KWGlassStyleNav(vc);
+    KWGlassRestyleNav(vc);
     KWInstallSwipeBack(vc);
 }
 
@@ -776,12 +821,12 @@ void KWGlassTable(UITableView *tv) {
 
         _card = [[UIView alloc] initWithFrame:CGRectZero];
         _card.userInteractionEnabled = NO;
-        _card.layer.borderWidth = 1.0;
+        _card.layer.borderWidth = 0.8;
         _card.layer.masksToBounds = NO;
         _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.shadowColor = [UIColor blackColor].CGColor;
-        _card.layer.shadowRadius = 12;
-        _card.layer.shadowOffset = CGSizeMake(0, 4);
+        _card.layer.shadowRadius = 8;
+        _card.layer.shadowOffset = CGSizeMake(0, 2);
         [self addSubview:_card];
         [self kw_applyColors];
     }
@@ -810,7 +855,7 @@ void KWGlassTable(UITableView *tv) {
     }
     _card.layer.backgroundColor = KWGlassFill(tc, NO).CGColor;
     _card.layer.borderColor = KWGlassStroke(tc).CGColor;
-    _card.layer.shadowOpacity = dark ? 0.30 : 0.07;
+    _card.layer.shadowOpacity = dark ? 0.28 : 0.06;
 }
 
 - (void)layoutSubviews {
@@ -835,7 +880,7 @@ void KWGlassTable(UITableView *tv) {
                           target.origin.y - selfF.origin.y + 3.0,
                           target.size.width,
                           MAX(0.0, target.size.height - 6.0));
-    CGFloat radius = MIN(20.0, r.size.height / 2.0);
+    CGFloat radius = MIN(15.0, r.size.height / 2.0);
     _card.layer.cornerRadius = radius;
     _card.frame = r;
     _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:radius].CGPath;
@@ -901,9 +946,9 @@ void KWGlassCell(UITableViewCell *cell) {
     self.layer.borderColor = KWGlassStroke(tc).CGColor;
     if (self.glassShadow) {
         self.layer.shadowColor = [UIColor blackColor].CGColor;
-        self.layer.shadowOpacity = KWGlassDark(tc) ? 0.35 : 0.08;
-        self.layer.shadowRadius = 14;
-        self.layer.shadowOffset = CGSizeMake(0, 6);
+        self.layer.shadowOpacity = KWGlassDark(tc) ? 0.32 : 0.08;
+        self.layer.shadowRadius = 12;
+        self.layer.shadowOffset = CGSizeMake(0, 4);
     } else {
         self.layer.shadowOpacity = 0;
     }
@@ -922,8 +967,8 @@ void KWGlassCell(UITableViewCell *cell) {
 
 #pragma mark 分区标题 / 说明
 
-static UIFont *KWGlassHeaderFont(void) { return [UIFont systemFontOfSize:13 weight:UIFontWeightBold]; }
-static UIFont *KWGlassFooterFont(void) { return [UIFont systemFontOfSize:12]; }
+static UIFont *KWGlassHeaderFont(void) { return [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]; }
+static UIFont *KWGlassFooterFont(void) { return [UIFont systemFontOfSize:12.5]; }
 
 static CGFloat KWGlyphHeight(NSString *text, CGFloat width, UIFont *font, CGFloat padX, CGFloat extra) {
     if (![text isKindOfClass:[NSString class]] || !text.length) return 0;
@@ -938,15 +983,15 @@ static CGFloat KWGlyphHeight(NSString *text, CGFloat width, UIFont *font, CGFloa
 }
 
 CGFloat KWGlassHeaderHeight(NSString *text, CGFloat width) {
-    return KWGlyphHeight(text, width, KWGlassHeaderFont(), 26, 24);
+    return KWGlyphHeight(text, width, KWGlassHeaderFont(), 30, 22);
 }
 
 CGFloat KWGlassFooterHeight(NSString *text, CGFloat width) {
-    return KWGlyphHeight(text, width, KWGlassFooterFont(), 26, 26);
+    return KWGlyphHeight(text, width, KWGlassFooterFont(), 30, 28);
 }
 
 static UIView *KWGlassLabelView(NSString *text, CGFloat width, UIFont *font, CGFloat top, CGFloat extra, UIColor *color) {
-    CGFloat h = KWGlyphHeight(text, width, font, 26, extra);
+    CGFloat h = KWGlyphHeight(text, width, font, 30, extra);
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, h)];
     v.backgroundColor = [UIColor clearColor];
     if (![text isKindOfClass:[NSString class]] || !text.length) return v;
@@ -954,7 +999,7 @@ static UIView *KWGlassLabelView(NSString *text, CGFloat width, UIFont *font, CGF
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     ps.lineSpacing = 2.5;
     ps.lineBreakMode = NSLineBreakByWordWrapping;
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(26, top, MAX(40.0, width - 52), MAX(1.0, h - top - (extra - top - 4)))];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(30, top, MAX(40.0, width - 60), MAX(1.0, h - extra + 4))];
     l.numberOfLines = 0;
     l.font = font;
     l.textColor = color;
@@ -967,11 +1012,11 @@ static UIView *KWGlassLabelView(NSString *text, CGFloat width, UIFont *font, CGF
 }
 
 UIView *KWGlassSectionHeader(NSString *text, CGFloat width) {
-    return KWGlassLabelView(text, width, KWGlassHeaderFont(), 14, 24, [UIColor secondaryLabelColor]);
+    return KWGlassLabelView(text, width, KWGlassHeaderFont(), 12, 22, [UIColor secondaryLabelColor]);
 }
 
 UIView *KWGlassSectionFooter(NSString *text, CGFloat width) {
-    return KWGlassLabelView(text, width, KWGlassFooterFont(), 4, 26, [UIColor secondaryLabelColor]);
+    return KWGlassLabelView(text, width, KWGlassFooterFont(), 6, 28, [UIColor secondaryLabelColor]);
 }
 
 
@@ -1111,7 +1156,11 @@ static void KWSwizzleInstance(Class cls, SEL orig, SEL repl) {
 - (void)kwsw_viewWillAppear:(BOOL)animated {
     [self kwsw_viewWillAppear:animated];
     KWSwipeBackProxy *p = objc_getAssociatedObject(self, kKWSwipeProxyKey);
-    if (p) [p attach];
+    if (p) {
+        [p attach];
+        KWGlassRestyleNav(self);
+        [self.view setNeedsLayout];
+    }
 }
 
 - (void)kwsw_viewDidAppear:(BOOL)animated {

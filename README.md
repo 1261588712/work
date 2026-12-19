@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.9.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.0.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.9.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.0.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,24 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 2.0.0：视觉重做 —— 干净的毛玻璃 + 标准 iOS 蓝，不再是「白药丸 + 脏背景」
+
+**改了什么、为什么**
+
+1. 壁纸重画：浅色改为「淡蓝 → 灰白 → 淡粉」的干净三段渐变 + 四个只走蓝紫粉的柔色团（去掉了黄/橙/绿混出来的土色），
+   深色改为墨蓝 → 深紫黑。卡片透出的底色因此是清透的蓝紫粉，而不再是灰黄。
+2. 行卡片不再是大圆角胶囊：圆角 20 → 15，行高 48/56 → 50/58，投影半径 12 → 8、下移 4 → 2，
+   描边 1px → 0.8px、白色高光 alpha 0.88 → 0.80。白度 0.50 → 0.62，卡片有玻璃的通透感而不是实心白片。
+3. 配色统一成 iOS 系统蓝：强调色 / 开关 / 导航按钮 / 勾选 / 主按钮从微信绿改为 `#007AFF`（深色 `#0A84FF`）；
+   「已回复」「运行正常」这类成功语义单独用系统绿 `KWColorOK()`，语义不再混在一个颜色里。
+4. 导航栏：返回箭头、保存、＋ 统一为强调蓝（之前根页面是残留的蓝色半截箭头，二级页是黑字，不统一）；
+   `KWGlassRestyleNav` 在每次 `viewWillAppear` 重新应用一遍，防止微信 push 之后把 tint 改回去。
+5. 开关 / 箭头贴边修复：新增自绘 `chevron.right` 附件 + `KWAlignAccessory()`，把开关和箭头统一放在卡片右沿内侧 14pt；
+   标题、副标题、右侧值的可用宽度同步避让开关（之前开关几乎贴着甚至压到卡片右边缘）。
+6. 首字头像配色收敛为蓝 / 紫 / 青 / 橙，去掉刺眼的荧光红与亮青。
+7. 分区标题 13pt Semibold，说明文字 12.5pt，左右边距 26 → 30，与卡片内文字对齐更整齐。
+8. 行高统一由 `KWValueCell heightWithSubtitle:` 派生（根列表 / 编辑页 / 用户列表都同步）。
 
 ### 1.9.0：左缘右滑返回 + 规则头像缩小到与设置项一致 + 修复多行编辑页变形
 
