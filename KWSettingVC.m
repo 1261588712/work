@@ -598,6 +598,11 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
                   @[f14, f15]];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];      // 从对象列表页返回后刷新“N 个 · 名字”
+}
+
 - (KWField *)f:(NSString *)t key:(NSString *)k kind:(KWFieldKind)kind hint:(NSString *)hint {
     KWField *x = [[KWField alloc] init];
     x.title = t; x.key = k; x.kind = kind; x.hint = hint;
