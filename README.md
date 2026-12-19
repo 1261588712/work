@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.7.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.8.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.7.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.8.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,25 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 1.8.0：悬浮玻璃风格 + 修复搜索框被导航栏遮挡
+
+**搜索框看不到的原因（1.7.0 截图里文字跑到状态栏上）**
+
+- `KWPickerVC` 的搜索区之前直接放在 `y = 0`。页面是可延伸到导航栏/状态栏下面的，结果搜索框被导航栏整个盖住，只剩占位文字露在状态栏上，`已选 N 个` 也叠在返回按钮下面。
+- 现在整页布局统一按 `safeAreaInsets.top` 下移：搜索框、计数行、结果表、底部栏全部让开导航栏与状态栏；底部同时让开 Home 指示条。
+
+**悬浮玻璃风格（页面 + 卡片 + 导航栏）**
+
+- 页面背景：新的 `KWGlassBackdrop` 绘制柔和渐变壁纸（浅色：蓝 / 紫 / 桃 / 薄荷色团 + 中心柔光；深色：深蓝 / 紫 / 暗红 / 青），随尺寸与深浅色自动重绘。
+- 导航栏：每个页面透明导航栏（`UINavigationBarAppearance configureWithTransparentBackground`），标题加粗居中，返回/按钮跟随深浅色。
+- 列表行：所有 cell 在 `willDisplayCell` 里套上 `KWGlassRowView` —— 每行是一张独立的悬浮玻璃圆角卡片（20pt 圆角、1px 白色高光描边、柔和投影、行间留 6pt 缝隙；选中时变成强调色描边），去掉系统分组底色与分割线；自动对齐 insetGrouped 的内容区，浅色 / 深色分别取色。
+- 搜索添加页：搜索框改为半透明玻璃胶囊（44pt 高、圆角 22、投影）；分组标题与「全选本组」透明化；底部操作栏换成毛玻璃（`UIBlurEffectStyleSystemUltraThinMaterial`）+ 细分割线，「添加 N 个」改成带投影的胶囊按钮；空态改成居中的玻璃卡片。
+- 消息详情 / 规则自检：正文放进大圆角玻璃卡片，透明底可滚动。
+- 多行编辑页：文本框放进玻璃卡片，并新增键盘避让（键盘弹出时卡片自动缩到键盘上方）。
+- 对象列表空态：壁纸 + 居中玻璃卡片，容器常驻不再把壁纸一起隐藏。
+
+**踩坑记录**：旧 Theos 工具链（clang-11）编译 `@available(iOS 15, *)` 会引用 `___isOSVersionAtLeast`，链接直接失败。改成部署目标内直接调用 + `NSSelectorFromString(@"setSectionHeaderTopPadding:")` 运行时判断。
 
 ### 1.7.0：搜索添加支持「多个关键词同时搜」+ 整体界面重做
 
@@ -279,7 +298,7 @@ KWRule.h/m        规则模型 + 序列化
 KWStore.h/m       plist 读写、冷却与一次性状态
 KWEngine.h/m      匹配、变量替换、发送
 KWSettingVC.h/m   列表 + 编辑 + 对象列表（可多个）+ 诊断页 + 多行编辑器
-KWUI.h/m          主题色、首字头像、统一单元格（设置项/头像行/状态行/事件卡片）
+KWUI.h/m          主题色、首字头像、统一单元格、悬浮玻璃组件（渐变壁纸/玻璃卡片/行卡片/分区标题）
 KWContactSource.h/m  联系人/群枚举（多候选接口兜底 + 缓存）
 KWPicker.h/m      搜索添加选择器（多关键词 + 多选 + 分组全选）
 KWDiag.h/m        结构化消息事件 + 系统日志 + 文本格式化
