@@ -4,6 +4,7 @@
 
 #import "KWUI.h"
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import "KWDiag.h"
 
 #pragma mark - 颜色 / 头像
@@ -57,17 +58,17 @@ UIImage *KWAvatarImage(NSString *text, NSString *seed, BOOL isGroup) {
     UIImage *img = [cache objectForKey:key];
     if (img) return img;
 
-    const CGFloat side = 40;
+    const CGFloat side = 28;
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt];
     img = [ren imageWithActions:^(UIGraphicsImageRendererContext *rc) {
         NSArray<UIColor *> *pal = KWAvatarPalette(isGroup);
         UIColor *bg = pal[KWStableHash(sd) % pal.count];
-        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:10];
+        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:7];
         [bg setFill];
         [p fill];
 
-        NSDictionary *attrs = @{NSFontAttributeName: [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold],
+        NSDictionary *attrs = @{NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
                                 NSForegroundColorAttributeName: [UIColor whiteColor]};
         CGSize ts = [ch sizeWithAttributes:attrs];
         [ch drawAtPoint:CGPointMake((side - ts.width) / 2.0, (side - ts.height) / 2.0) withAttributes:attrs];
@@ -263,7 +264,7 @@ UIViewController *KWTopMostVC(void) {
     return self;
 }
 
-+ (CGFloat)height { return 64; }
++ (CGFloat)height { return 56; }
 
 - (void)refreshAvatar {
     NSString *t = self.avatarText.length ? self.avatarText : self.titleText;
@@ -338,14 +339,16 @@ UIViewController *KWTopMostVC(void) {
     CGRect b = self.contentView.bounds;
     CGFloat W = b.size.width, H = b.size.height;
 
-    self.avatarView.frame = CGRectMake(16, (H - 40) / 2.0, 40, 40);
+    // 头像与设置项图标同大（28pt，left 对齐到 56pt），不再比上方图标大一圈
+    const CGFloat av = 28.0;
+    self.avatarView.frame = CGRectMake(16, (H - av) / 2.0, av, av);
 
-    CGFloat left  = 16 + 40 + 12;
+    CGFloat left  = 16 + av + 12;
     CGFloat right = W - 12;
 
     if (!self.tickView.hidden) {
-        self.tickView.frame = CGRectMake(right - 24, (H - 24) / 2.0, 24, 24);
-        right -= (24 + 6);
+        self.tickView.frame = CGRectMake(right - 22, (H - 22) / 2.0, 22, 22);
+        right -= (22 + 6);
     } else if (!self.addedLbl.hidden) {
         CGSize ts = [self.addedLbl sizeThatFits:CGSizeMake(200, 22)];
         CGFloat w = ceil(ts.width) + 14;
@@ -353,8 +356,11 @@ UIViewController *KWTopMostVC(void) {
         right -= (w + 8);
     }
 
-    self.titleLbl.frame = CGRectMake(left, 10, right - left, 21);
-    self.subLbl.frame   = CGRectMake(left, 32, right - left, 17);
+    // 两行文字在行内垂直居中
+    const CGFloat blockH = 21.0 + 1.0 + 16.0;
+    CGFloat y0 = floor((H - blockH) / 2.0);
+    self.titleLbl.frame = CGRectMake(left, y0, right - left, 21);
+    self.subLbl.frame   = CGRectMake(left, y0 + 22, right - left, 16);
 }
 
 @end
@@ -721,6 +727,8 @@ static void KWGlassStyleNav(UIViewController *vc) {
     }
 }
 
+void KWInstallSwipeBack(UIViewController *vc);
+
 void KWInstallGlass(UIViewController *vc) {
     if (!vc.view) return;
     UIView *bg = KWGlassBackdrop(vc.view.bounds);
@@ -736,6 +744,7 @@ void KWInstallGlass(UIViewController *vc) {
         }
     }
     KWGlassStyleNav(vc);
+    KWInstallSwipeBack(vc);
 }
 
 void KWGlassTable(UITableView *tv) {
@@ -964,3 +973,166 @@ UIView *KWGlassSectionHeader(NSString *text, CGFloat width) {
 UIView *KWGlassSectionFooter(NSString *text, CGFloat width) {
     return KWGlassLabelView(text, width, KWGlassFooterFont(), 4, 26, [UIColor secondaryLabelColor]);
 }
+
+
+#pragma mark - 可用区域（兼容微信自绘导航栏）
+
+CGFloat KWContentTop(UIViewController *vc) {
+    if (!vc || !vc.view) return 0;
+    UIView *v = vc.view;
+    UIWindow *w = v.window;
+    CGFloat status = w ? w.safeAreaInsets.top : 0;
+    CGFloat top = v.safeAreaInsets.top;
+    if (status <= 0) {
+        status = MIN(MAX(top, 0.0), 64.0);   // 窗口还没挂上时，退而用 view 自身的安全区
+    }
+    // 系统导航栏可见：直接取它的下沿
+    UINavigationController *nav = vc.navigationController;
+    UINavigationBar *bar = nav.navigationBar;
+    if (bar && !nav.navigationBarHidden && !bar.hidden && bar.alpha > 0.01) {
+        CGRect f = [bar convertRect:bar.bounds toView:v];
+        if (f.size.height > 4.0 && f.origin.y > -v.bounds.size.height) {
+            top = MAX(top, CGRectGetMaxY(f));
+        }
+    }
+    // 微信自绘导航栏时 view.safeAreaInsets 可能为 0：状态栏高 + 44 兜底
+    top = MAX(top, status + 44.0);
+    return top;
+}
+
+CGFloat KWContentBottom(UIViewController *vc) {
+    if (!vc || !vc.view) return 0;
+    CGFloat b = vc.view.safeAreaInsets.bottom;
+    UIWindow *w = vc.view.window;
+    if (w && w.safeAreaInsets.bottom > b) b = w.safeAreaInsets.bottom;
+    if (b <= 0.5) {
+        CGSize sc = UIScreen.mainScreen.bounds.size;
+        if (sc.height >= 812.0) b = 34.0;    // 全面屏 Home 指示条兜底
+    }
+    return b;
+}
+
+#pragma mark - 左缘右滑返回（接管 interactivePopGestureRecognizer）
+
+static const void *kKWSwipeProxyKey = &kKWSwipeProxyKey;
+
+@interface KWSwipeBackProxy : NSObject <UIGestureRecognizerDelegate>
+@property (nonatomic, weak)   UIViewController *host;
+@property (nonatomic, weak)   UIGestureRecognizer *sysGesture;
+@property (nonatomic, weak)   id savedDelegate;
+@property (nonatomic, assign) BOOL savedEnabled;
+@property (nonatomic, assign) BOOL hasSaved;
+@end
+
+@implementation KWSwipeBackProxy
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    UIViewController *h = self.host;
+    if (!h) return NO;
+    UINavigationController *nav = h.navigationController;
+    if (!nav || nav.viewControllers.count <= 1) return NO;
+    if (nav.transitionCoordinator) return NO;      // 正在转场不重复触发
+    if (h.presentedViewController) return NO;      // 有弹窗时让给弹窗
+    return YES;
+}
+
+- (void)attach {
+    UIViewController *h = self.host;
+    if (!h) return;
+    UINavigationController *nav = h.navigationController;
+    UIGestureRecognizer *sys = nav.interactivePopGestureRecognizer;
+    if (!sys) return;
+    if (self.hasSaved && self.sysGesture == sys && sys.delegate == self && sys.enabled) return;
+    if (!self.hasSaved || self.sysGesture != sys) {
+        if (sys.delegate != self) {                // 只记录真正的系统原值
+            self.savedDelegate = sys.delegate;
+            self.savedEnabled = sys.enabled;
+        }
+        self.hasSaved = YES;
+        self.sysGesture = sys;
+    }
+    sys.delegate = self;
+    sys.enabled = YES;
+}
+
+- (void)detach {
+    UIGestureRecognizer *sys = self.sysGesture;
+    if (sys && sys.delegate == self && self.hasSaved) {
+        sys.delegate = self.savedDelegate;         // 还原微信 / 系统的原状态
+        sys.enabled = self.savedEnabled;
+    }
+    self.hasSaved = NO;
+    self.sysGesture = nil;
+    self.savedDelegate = nil;
+}
+
+@end
+
+void KWInstallSwipeBack(UIViewController *vc) {
+    if (!vc) return;
+    KWSwipeBackProxy *p = objc_getAssociatedObject(vc, kKWSwipeProxyKey);
+    if (!p) {
+        p = [[KWSwipeBackProxy alloc] init];
+        p.host = vc;
+        objc_setAssociatedObject(vc, kKWSwipeProxyKey, p, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [p attach];
+}
+
+static void KWSwizzleInstance(Class cls, SEL orig, SEL repl) {
+    Method a = class_getInstanceMethod(cls, orig);
+    Method b = class_getInstanceMethod(cls, repl);
+    if (!a || !b) return;
+    if (class_addMethod(cls, orig, method_getImplementation(b), method_getTypeEncoding(b))) {
+        class_replaceMethod(cls, repl, method_getImplementation(a), method_getTypeEncoding(a));
+    } else {
+        method_exchangeImplementations(a, b);
+    }
+}
+
+@interface UIViewController (KWSwipeBackHook)
+- (void)kwsw_viewWillAppear:(BOOL)animated;
+- (void)kwsw_viewDidAppear:(BOOL)animated;
+- (void)kwsw_viewWillDisappear:(BOOL)animated;
+@end
+
+@implementation UIViewController (KWSwipeBackHook)
+
++ (void)load {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class c = [UIViewController class];
+        KWSwizzleInstance(c, @selector(viewWillAppear:), @selector(kwsw_viewWillAppear:));
+        KWSwizzleInstance(c, @selector(viewDidAppear:), @selector(kwsw_viewDidAppear:));
+        KWSwizzleInstance(c, @selector(viewWillDisappear:), @selector(kwsw_viewWillDisappear:));
+    });
+}
+
+- (void)kwsw_viewWillAppear:(BOOL)animated {
+    [self kwsw_viewWillAppear:animated];
+    KWSwipeBackProxy *p = objc_getAssociatedObject(self, kKWSwipeProxyKey);
+    if (p) [p attach];
+}
+
+- (void)kwsw_viewDidAppear:(BOOL)animated {
+    [self kwsw_viewDidAppear:animated];
+    KWSwipeBackProxy *p = objc_getAssociatedObject(self, kKWSwipeProxyKey);
+    if (!p) return;
+    [p attach];
+    // 微信容器可能在自己的 viewDidAppear 里再关一次手势，下一 runloop 再兜一层
+    __weak UIViewController *ws = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *s = ws;
+        if (!s) return;
+        KWSwipeBackProxy *pp = objc_getAssociatedObject(s, kKWSwipeProxyKey);
+        [pp attach];
+    });
+}
+
+- (void)kwsw_viewWillDisappear:(BOOL)animated {
+    KWSwipeBackProxy *p = objc_getAssociatedObject(self, kKWSwipeProxyKey);
+    if (p) [p detach];
+    [self kwsw_viewWillDisappear:animated];
+}
+
+@end

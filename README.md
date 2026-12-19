@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_1.8.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_1.9.0_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_1.8.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_1.9.0_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,32 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 1.9.0：左缘右滑返回 + 规则头像缩小到与设置项一致 + 修复多行编辑页变形
+
+**左缘右滑返回上一层**
+
+- 微信的插件页用的是它自己的容器，系统自带的 `interactivePopGestureRecognizer` 被关掉了。新增 `KWSwipeBackProxy`：
+  在 `KWInstallGlass` 时挂到当前页面，`viewWillAppear/​viewDidAppear` 时接管手势的 delegate 并重新启用，
+  `gestureRecognizerShouldBegin:` 在 `viewControllers.count > 1` 且没有转场/弹窗时放行；
+  `viewWillDisappear` 时把微信原来的 delegate 和 enabled 状态原样还原，不影响微信其它页面。
+- 所有带导航返回的页面（编辑规则 / 对象列表 / 搜索添加 / 诊断日志 / 文本详情 / 多行编辑）都生效，且是系统原生的跟手转场。
+- 通过 `UIViewController` 的 `viewWillAppear:` / `viewDidAppear:` / `viewWillDisappear:` 方法交换实现，只处理带 KW 代理标记的控制器。
+
+**规则列表头像不再比设置项大一圈**
+
+- `KWAvatarCell` 的头像从 40pt 缩到 28pt（圆角和字号按同比例重绘：圆角 7、字 12pt 粗体），文字左沿 56pt 与上方设置项对齐；
+  行高 64 → 56，两行文字在行内垂直居中。规则列表 / 对象列表 / 搜索添加三处同时生效。
+
+**修复多行编辑页（关键词 / 回复内容）UI 变形**
+
+- 根因：微信自绘导航栏时，页面的 `view.safeAreaInsets` 是 0（或只有状态栏），
+  1.8.0 里用 `sa.top` 布局，结果提示文字跑到状态栏里、卡片顶到导航栏标题下面、底部压 Home 条。
+- 新增 `KWContentTop(vc)` / `KWContentBottom(vc)`：顶部取「窗口安全区 + 状态栏高 + 44（或系统导航栏下沿）」较大值，
+  底部取 view / window 安全区并带全面屏 34pt 兜底。
+- `KWTextEditorVC` 重排：提示文字在导航栏下方（带 2.5 行距），玻璃卡片从提示下方一直铺到底部安全区上方；
+  键盘弹出贴键盘上沿，输入区可滚动；`viewWillAppear/viewDidAppear` 时强制重排一次，避免首次布局拿到 0 安全区。
+- `KWTextVC`（消息详情 / 自检）与 `KWPickerVC`（搜索添加）同样改用这套安全区计算，搜索框/底栏不会再压状态栏或 Home 条。
 
 ### 1.8.0：悬浮玻璃风格 + 修复搜索框被导航栏遮挡
 
@@ -298,7 +324,7 @@ KWRule.h/m        规则模型 + 序列化
 KWStore.h/m       plist 读写、冷却与一次性状态
 KWEngine.h/m      匹配、变量替换、发送
 KWSettingVC.h/m   列表 + 编辑 + 对象列表（可多个）+ 诊断页 + 多行编辑器
-KWUI.h/m          主题色、首字头像、统一单元格、悬浮玻璃组件（渐变壁纸/玻璃卡片/行卡片/分区标题）
+KWUI.h/m          主题色、首字头像、统一单元格、悬浮玻璃组件、安全区工具（KWContentTop/Bottom）、左滑返回代理
 KWContactSource.h/m  联系人/群枚举（多候选接口兜底 + 缓存）
 KWPicker.h/m      搜索添加选择器（多关键词 + 多选 + 分组全选）
 KWDiag.h/m        结构化消息事件 + 系统日志 + 文本格式化

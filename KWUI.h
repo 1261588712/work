@@ -69,7 +69,11 @@ UIViewController *KWTopMostVC(void);
 
 #pragma mark - 玻璃拟态（悬浮）
 
-/// 页面整体：柔和渐变壁纸 + 透明导航栏（在 viewDidLoad 调用一次即可；表格页会顺带清掉系统底色）
+/// 页面可用区域的上下沿：顶部 = 状态栏 + 导航栏下沿（微信自绘导航栏时 view.safeAreaInsets 可能为 0，这里兜底）
+CGFloat KWContentTop(UIViewController *vc);
+CGFloat KWContentBottom(UIViewController *vc);
+
+/// 页面整体：柔和渐变壁纸 + 透明导航栏 + 左缘右滑返回（在 viewDidLoad 调用一次即可；表格页会顺带清掉系统底色）
 void KWInstallGlass(UIViewController *vc);
 /// 透明表格（去掉系统底色与分割线，配合 KWGlassCell 使用）
 void KWGlassTable(UITableView *tv);

@@ -90,12 +90,21 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     self.navigationItem.rightBarButtonItem = copy;
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self.view setNeedsLayout];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    UIEdgeInsets sa = self.view.safeAreaInsets;
     CGRect b = self.view.bounds;
-    CGFloat top = sa.top + 8;
-    CGFloat bottom = b.size.height - sa.bottom - 12;
+    CGFloat top = KWContentTop(self) + 8;
+    CGFloat bottom = b.size.height - KWContentBottom(self) - 12;
     _card.frame = CGRectMake(12, top, b.size.width - 24, MAX(80, bottom - top));
     _tv.frame = CGRectInset(_card.frame, 4, 4);
 }
@@ -387,11 +396,19 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     KWInstallGlass(self);
 
     _hintLbl = [[UILabel alloc] init];
-    _hintLbl.font = [UIFont systemFontOfSize:13];
-    _hintLbl.textColor = [UIColor secondaryLabelColor];
     _hintLbl.numberOfLines = 0;
     _hintLbl.backgroundColor = [UIColor clearColor];
-    _hintLbl.text = self.hint;
+    if (self.hint.length) {
+        NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+        ps.lineSpacing = 2.5;
+        ps.lineBreakMode = NSLineBreakByWordWrapping;
+        _hintLbl.attributedText = [[NSAttributedString alloc]
+            initWithString:self.hint
+                attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:12.5],
+                             NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+                             NSParagraphStyleAttributeName: ps}];
+    }
+    _hintLbl.textAlignment = NSTextAlignmentLeft;
     _hintLbl.hidden = (self.hint.length == 0);
     [self.view addSubview:_hintLbl];
 
@@ -405,7 +422,9 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     _tv.backgroundColor = [UIColor clearColor];
     _tv.font = [UIFont systemFontOfSize:16];
     _tv.textColor = [UIColor labelColor];
-    _tv.textContainerInset = UIEdgeInsetsMake(12, 8, 12, 8);
+    _tv.backgroundColor = [UIColor clearColor];
+    _tv.textContainerInset = UIEdgeInsetsMake(12, 8, 16, 8);
+    _tv.alwaysBounceVertical = YES;
     _tv.text = self.initialText ?: @"";
     _tv.autocorrectionType = UITextAutocorrectionTypeNo;
     _tv.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -436,20 +455,38 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self.view setNeedsLayout];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    UIEdgeInsets sa = self.view.safeAreaInsets;
     CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height;
-    CGFloat top = sa.top + 12;
+    // 顶部：让开状态栏 + 导航栏（微信自绘导航栏时不依赖 view.safeAreaInsets）
+    CGFloat top = KWContentTop(self) + 10;
+
+    CGFloat hintW = MAX(120.0, W - 44);
     if (!_hintLbl.hidden) {
-        CGSize hs = [_hintLbl sizeThatFits:CGSizeMake(W - 40, 1000)];
-        _hintLbl.frame = CGRectMake(20, top, W - 40, ceil(hs.height));
-        top += ceil(hs.height) + 10;
+        CGSize hs = [_hintLbl sizeThatFits:CGSizeMake(hintW, 1000)];
+        CGFloat hh = ceil(hs.height);
+        _hintLbl.frame = CGRectMake(22, top, hintW, hh);
+        top += hh + 10;
     }
-    CGFloat bottom = MIN(H - sa.bottom - 12, H - _kbHeight - 12);
+
+    // 底部：键盘弹出时贴着键盘上沿，否则让开 Home 指示条
+    CGFloat bottom = H - KWContentBottom(self) - 12;
+    if (_kbHeight > 0) bottom = MIN(bottom, H - _kbHeight - 10);
+    if (bottom < top + 120) bottom = MIN(H - 12, top + 120);
+
     CGRect card = CGRectMake(12, top, W - 24, MAX(120, bottom - top));
     _card.frame = card;
-    _tv.frame = CGRectInset(card, 4, 4);
+    _tv.frame = CGRectInset(card, 5, 5);
 }
 
 - (void)doneTapped {

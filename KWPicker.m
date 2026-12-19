@@ -89,14 +89,23 @@
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self.view setNeedsLayout];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
 
     CGRect b = self.view.bounds;
-    UIEdgeInsets sa = self.view.safeAreaInsets;
     CGFloat W = b.size.width, H = b.size.height;
-    CGFloat topInset = sa.top;          // 导航栏 + 状态栏：搜索框必须让开
-    CGFloat safeBottom = sa.bottom;
+    CGFloat topInset = KWContentTop(self);          // 状态栏 + 导航栏（微信自绘导航栏也兜住）
+    CGFloat safeBottom = KWContentBottom(self);
 
     CGFloat headerH = 100;
     _header.frame = CGRectMake(0, topInset, W, headerH);
