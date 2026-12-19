@@ -9,6 +9,9 @@
 /// 备注 > 昵称 > 原 id；查不到联系人时原样返回 wxid
 FOUNDATION_EXPORT NSString *KWResolveName(NSString *wxid);
 
+/// 本机登录账号 wxid（取不到返回 nil）
+FOUNDATION_EXPORT NSString *KWLocalAccountId(void);
+
 /// 联系人 / 群是否能在本地联系人库里查到
 FOUNDATION_EXPORT BOOL KWContactKnown(NSString *wxid);
 

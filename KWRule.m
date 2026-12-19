@@ -132,16 +132,23 @@
 }
 
 - (NSString *)displaySubtitle {
-    NSString *kw = self.keywords.length ? self.keywords : @"（未填关键词）";
-    if (kw.length > 28) kw = [[kw substringToIndex:28] stringByAppendingString:@"…"];
     NSArray *modes = @[@"精确", @"模糊", @"开头", @"结尾", @"任意"];
     NSString *mode = (self.searchMode >= 0 && self.searchMode < (NSInteger)modes.count)
                    ? modes[self.searchMode] : @"?";
+    NSArray *scopes = @[@"全局", @"仅指定", @"仅私聊", @"仅群聊"];
+    NSString *scope = (self.scope >= 0 && self.scope < (NSInteger)scopes.count)
+                    ? scopes[self.scope] : @"?";
+    if (self.scope == KWScopeInclude && self.includeUsers.count) {
+        scope = [NSString stringWithFormat:@"指定 %lu 个", (unsigned long)self.includeUsers.count];
+    }
     NSString *tag = @"";
     if (self.adminMode == KWAdminOwner)      tag = @" · 仅群主";
-    if (self.adminMode == KWAdminOwnerAdmin) tag = @" · 群主+管理";
-    if (self.adminReplyText.length)          tag = [tag stringByAppendingString:@" · 管理专属语"];
-    return [NSString stringWithFormat:@"%@%@ · %@", mode, tag, kw];
+    if (self.adminMode == KWAdminOwnerAdmin) tag = @" · 群主+管理员";
+    if (self.adminReplyText.length)          tag = [tag stringByAppendingString:@" · 专属语"];
+    NSString *kw = self.keywords.length ? self.keywords : @"（未填关键词）";
+    if (self.searchMode == 4) kw = @"任意消息";
+    if (kw.length > 20) kw = [[kw substringToIndex:20] stringByAppendingString:@"…"];
+    return [NSString stringWithFormat:@"%@ · %@%@ · %@", mode, scope, tag, kw];
 }
 
 @end

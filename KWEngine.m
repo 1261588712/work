@@ -11,6 +11,7 @@
 #import "KWEngine.h"
 #import "KWStore.h"
 #import "KWDiag.h"
+#import "KWContactSource.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 
@@ -92,6 +93,10 @@ static NSString *KWLocalWxid(void) {
         if ([v isKindOfClass:[NSString class]] && [v length]) cached = [v copy];
     } @catch (NSException *e) {}
     return cached;
+}
+
+NSString *KWLocalAccountId(void) {
+    return KWLocalWxid();
 }
 
 static id KWContactFor(NSString *wxid) {
@@ -962,8 +967,9 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      1.6.0\n"];
+    [s appendFormat:@"版本      1.7.0\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
+    [s appendFormat:@"联系人源  %@\n", [KWContactSource sourceSummary]];
 
     NSString *wxid = KWLocalWxid();
     [s appendFormat:@"本机 wxid %@\n", wxid.length ? wxid : @"(取不到，可能还没登录)"];
