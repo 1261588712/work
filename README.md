@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_2.1.0_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.1.1_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_2.1.0_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.1.1_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -122,23 +122,17 @@ killall -9 WeChat
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
 
-### 2.1.0：一段一个卡片框（insetGrouped 分组感），不再每一行一个框
+### 2.1.1：去掉组内分割线
 
-- 之前每个 cell 画一张独立的小卡片、行间留 6pt 缝，看起来像一串药丸。现在改成**一段（section）共用一张玻璃卡片**：
-  「全局」下面三项在一张卡里，「规则」下面所有规则在一张卡里；编辑页「基本信息」「回复行为」各一张卡，以此类推。
-- `KWGLassGroupView`（替换 `KWGlassRowView`）：一整段首行到末行共用一个圆角 15 的玻璃底 + 0.8px 描边 + 单份投影（整段一个阴影，不再每行一层影），
-  自动按 `rectForRow` 与 `contentView` 求整段矩形；随行数/数据刷新实时更新，空段隐藏。
-- 组内行间用 1px 细线分隔（左起 56pt 与文字对齐，其余通到卡片右沿），深浅色各自取色；最后一行下面无线（由卡片底边收尾）。
-- 选中高亮（`KWGlassSelView`）收拢到卡片内：首行圆上角、末行圆下角、中间行直角，组内点按不会超出卡片。
-- `KWGlassCell` 改为 `KWGlassCell(cell, tv, ip)`；所有表格（首页 / 编辑页 / 对象列表 / 扫描添加 / 诊断日志）统一接新签名；`KWAlignAccessory` 按卡片右沿重算。
+- 卡片内的 1px 行间细线全部移除：`KWGlassGroupView` 删掉 `separatorOffsets` 与 `_lines` 层，只保留一张圆角 15 玻璃卡（背景 + 描边 + 单份投影）。
+- `KWGlassCell` 不再按行计算分隔线位置，改完签名后整段仍是一张卡；选中高亮、附件内缩、行高均不变。
 
 ### 2.1.0：一段一个卡片框（insetGrouped 分组感），不再每一行一个框
 
 - 之前每个 cell 画一张独立的小卡片、行间留 6pt 缝，看起来像一串药丸。现在改成**一段（section）共用一张玻璃卡片**：
   「全局」下面三项在一张卡里，「规则」下面所有规则在一张卡里；编辑页「基本信息」「回复行为」各一张卡，以此类推。
-- `KWGLassGroupView`（替换 `KWGlassRowView`）：一整段首行到末行共用一个圆角 15 的玻璃底 + 0.8px 描边 + 单份投影（整段一个阴影，不再每行一层影），
+- `KWGlassGroupView`（替换 `KWGlassRowView`）：一整段首行到末行共用一个圆角 15 的玻璃底 + 0.8px 描边 + 单份投影（整段一个阴影，不再每行一层影），
   自动按 `rectForRow` 与 `contentView` 求整段矩形；随行数/数据刷新实时更新，空段隐藏。
-- 组内行间用 1px 细线分隔（左起 56pt 与文字对齐，其余通到卡片右沿），深浅色各自取色；最后一行下面无线（由卡片底边收尾）。
 - 选中高亮（`KWGlassSelView`）收拢到卡片内：首行圆上角、末行圆下角、中间行直角，组内点按不会超出卡片。
 - `KWGlassCell` 改为 `KWGlassCell(cell, tv, ip)`；所有表格（首页 / 编辑页 / 对象列表 / 扫描添加 / 诊断日志）统一接新签名；`KWAlignAccessory` 按卡片右沿重算。
 

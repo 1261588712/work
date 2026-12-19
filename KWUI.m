@@ -803,17 +803,15 @@ void KWGlassTable(UITableView *tv) {
     }
 }
 
-#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，组内细线分隔）
+#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，无组内分割线）
 
 static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
 
 @interface KWGlassGroupView : UIView
-@property (nonatomic, copy) NSArray<NSNumber *> *separatorOffsets;   // 组内分割线位置（相对卡片顶部）
 @end
 
 @implementation KWGlassGroupView {
     UIView *_card;
-    NSMutableArray<CALayer *> *_lines;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -835,15 +833,9 @@ static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
         _card.layer.shadowOffset = CGSizeMake(0, 2);
         [self addSubview:_card];
 
-        _lines = [NSMutableArray array];
         [self kw_applyColors];
     }
     return self;
-}
-
-- (void)setSeparatorOffsets:(NSArray<NSNumber *> *)a {
-    _separatorOffsets = [a copy];
-    [self setNeedsLayout];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
@@ -858,37 +850,12 @@ static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
     _card.layer.backgroundColor = KWGlassFill(tc, NO).CGColor;
     _card.layer.borderColor = KWGlassStroke(tc).CGColor;
     _card.layer.shadowOpacity = dark ? 0.28 : 0.06;
-    UIColor *sep = dark ? [UIColor colorWithWhite:1.0 alpha:0.14] : [UIColor colorWithWhite:0.24 alpha:0.16];
-    for (CALayer *l in _lines) l.backgroundColor = sep.CGColor;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
     _card.frame = self.bounds;
-    CGFloat rad = 15.0;
-    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:rad].CGPath;
-
-    NSUInteger need = self.separatorOffsets.count;
-    while (_lines.count < need) {
-        CALayer *l = [CALayer layer];
-        l.zPosition = 2;
-        [self.layer addSublayer:l];
-        [_lines addObject:l];
-    }
-    while (_lines.count > need) {
-        CALayer *l = _lines.lastObject;
-        [l removeFromSuperlayer];
-        [_lines removeLastObject];
-    }
-    CGFloat scale = MAX(1.0, UIScreen.mainScreen.scale);
-    CGFloat hair = 1.0 / scale;
-    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
-    for (NSUInteger i = 0; i < need; i++) {
-        CGFloat y = [self.separatorOffsets[i] doubleValue];
-        if (y <= 1.0 || y >= H - 1.0) { _lines[i].hidden = YES; continue; }
-        _lines[i].hidden = NO;
-        _lines[i].frame = CGRectMake(56.0, floor(y) - hair / 2.0, MAX(1.0, W - 56.0), hair);
-    }
+    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:15.0].CGPath;
 }
 
 @end
@@ -985,13 +952,6 @@ void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     CGFloat top = r0.origin.y;
     CGFloat bottom = CGRectGetMaxY(r1);
     g.frame = CGRectMake(x, top, w, MAX(1.0, bottom - top));
-
-    NSMutableArray<NSNumber *> *offs = [NSMutableArray arrayWithCapacity:MAX(0, (int)rows - 1)];
-    for (NSInteger r = 1; r < rows; r++) {
-        CGRect rr = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:r inSection:ip.section]];
-        [offs addObject:@(rr.origin.y - top)];
-    }
-    g.separatorOffsets = offs;
     [g setNeedsLayout];
     [tv sendSubviewToBack:g];
 
