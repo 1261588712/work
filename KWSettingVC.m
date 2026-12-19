@@ -280,6 +280,10 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     if (ip.section == 0) {
         return ip.row >= (NSInteger)_status.count ? 48 : [KWStatusCell height];
     }
+    if (ip.section == 1 && _events.count) {
+        NSDictionary *ev = _events[ip.row];
+        return MAX(48.0, [KWEventCell heightForEvent:ev cardWidth:tv.bounds.size.width - 32.0]);
+    }
     return UITableViewAutomaticDimension;
 }
 

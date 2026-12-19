@@ -98,16 +98,37 @@ static UIImageView *KWChevronView(void) {
     return iv;
 }
 
+/// 卡片矩形（contentView 坐标系）：左右各留 16pt，宽度按表格实际宽度自适应。
+/// 不能拿 contentView.bounds 当卡片宽：insetGrouped 的 cell 整体内缩、且带 accessoryView 的行
+/// contentView 还会再被收窄，各行宽度不一致（接线/开关行更窄）。
+static CGRect KWCardRectInContentView(UITableViewCell *cell) {
+    UIView *host = cell.superview;
+    CGFloat tableW = host ? host.bounds.size.width : 0.0;
+    if (tableW < 1.0) tableW = cell.bounds.size.width;
+    if (tableW < 1.0) tableW = UIScreen.mainScreen.bounds.size.width;
+    CGFloat cellX = host ? cell.frame.origin.x : 0.0;
+    CGFloat cvX = cell.contentView.frame.origin.x;
+    CGFloat H = cell.bounds.size.height;
+    if (H < 1.0) H = cell.contentView.bounds.size.height;
+    if (H < 1.0) H = cell.frame.size.height;
+    return CGRectMake(16.0 - cellX - cvX, 0.0,
+                      MAX(1.0, tableW - 32.0), MAX(1.0, H));
+}
+
+/// 卡片矩形（cell 坐标系）：backgroundView / selectedBackgroundView / accessoryView 用
+static CGRect KWCardRectInCell(UITableViewCell *cell) {
+    CGRect r = KWCardRectInContentView(cell);
+    r.origin.x += cell.contentView.frame.origin.x;
+    return r;
+}
+
 static void KWAlignAccessory(UITableViewCell *cell) {
     UIView *av = cell.accessoryView;
     if (!av) return;
-    CGRect cv = cell.contentView.frame;
-    CGRect b  = cell.bounds;
-    // 卡片右沿：与 contentView 宽度一致（分段卡片占满 contentView）
-    CGFloat x1 = CGRectGetMaxX(cv) < b.size.width - 2.0 ? CGRectGetMaxX(cv) : b.size.width - 16.0;
     CGRect f = av.frame;
     if (f.size.width < 1.0) return;
-    f.origin.x = x1 - 14.0 - f.size.width;
+    CGRect card = KWCardRectInCell(cell);
+    f.origin.x = CGRectGetMaxX(card) - 14.0 - f.size.width;
     av.frame = f;
 }
 
@@ -213,16 +234,16 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect b = self.contentView.bounds;
-    CGFloat W = b.size.width, H = b.size.height;
+    CGRect card = KWCardRectInContentView(self);
+    CGFloat x0 = card.origin.x, W = card.size.width, H = card.size.height;
 
-    self.iconBox.frame = CGRectMake(16, (H - 28) / 2.0, 28, 28);
+    self.iconBox.frame = CGRectMake(x0 + 16, (H - 28) / 2.0, 28, 28);
     self.iconView.frame = CGRectMake(6, 6, 16, 16);
 
-    CGFloat left  = 16 + 28 + 12;
-    CGFloat right = W - 24;                    // 卡片右沿在 W-10，文字再留 14
+    CGFloat left  = x0 + 16 + 28 + 12;
+    CGFloat right = x0 + W - 24;               // 卡片右沿在 W-10，文字再留 14
     if (self.accessoryView) {                  // 开关 / 箭头：给它让位
-        right = MIN(right, W - 24 - self.accessoryView.bounds.size.width - 10);
+        right = MIN(right, x0 + W - 24 - self.accessoryView.bounds.size.width - 10);
     }
 
     if (self.valueLbl.hidden) {
@@ -371,15 +392,15 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect b = self.contentView.bounds;
-    CGFloat W = b.size.width, H = b.size.height;
+    CGRect card = KWCardRectInContentView(self);
+    CGFloat x0 = card.origin.x, W = card.size.width, H = card.size.height;
 
     // 头像与设置项图标同大（28pt，left 对齐到 56pt），不再比上方图标大一圈
     const CGFloat av = 28.0;
-    self.avatarView.frame = CGRectMake(16, (H - av) / 2.0, av, av);
+    self.avatarView.frame = CGRectMake(x0 + 16, (H - av) / 2.0, av, av);
 
-    CGFloat left  = 16 + av + 12;
-    CGFloat right = W - 24;
+    CGFloat left  = x0 + 16 + av + 12;
+    CGFloat right = x0 + W - 24;
 
     if (!self.tickView.hidden) {
         self.tickView.frame = CGRectMake(right - 22, (H - 22) / 2.0, 22, 22);
@@ -457,14 +478,14 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGRect b = self.contentView.bounds;
-    CGFloat W = b.size.width, H = b.size.height;
+    CGRect card = KWCardRectInContentView(self);
+    CGFloat x0 = card.origin.x, W = card.size.width, H = card.size.height;
 
-    self.dot.frame = CGRectMake(18, (H - 8) / 2.0, 8, 8);
+    self.dot.frame = CGRectMake(x0 + 18, (H - 8) / 2.0, 8, 8);
     CGFloat titleW = 112;
-    self.titleLbl.frame = CGRectMake(36, 0, titleW, H);
-    CGFloat vx = 36 + titleW + 8;
-    self.valueLbl.frame = CGRectMake(vx, 0, MAX(20, W - vx - 14), H);
+    self.titleLbl.frame = CGRectMake(x0 + 36, 0, titleW, H);
+    CGFloat vx = x0 + 36 + titleW + 8;
+    self.valueLbl.frame = CGRectMake(vx, 0, MAX(20, x0 + W - vx - 14), H);
 }
 
 @end
@@ -472,6 +493,8 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 #pragma mark - KWEventCell
 
 @interface KWEventCell ()
++ (NSString *)kw_cleanContent:(NSString *)raw;
+@property (nonatomic, strong) UIView  *card;
 @property (nonatomic, strong) UILabel *senderLbl;
 @property (nonatomic, strong) UILabel *contextLbl;
 @property (nonatomic, strong) UILabel *timeLbl;
@@ -488,19 +511,24 @@ static void KWAlignAccessory(UITableViewCell *cell) {
         self.accessoryType = UITableViewCellAccessoryNone;
         self.accessoryView = KWChevronView();
 
+        // 内容装在 card 容器里：宽度按表格自适应，不跟 contentView 的收窄走
+        _card = [[UIView alloc] init];
+        _card.userInteractionEnabled = NO;
+        [self.contentView addSubview:_card];
+
         _senderLbl = [[UILabel alloc] init];
         _senderLbl.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
         _senderLbl.textColor = [UIColor labelColor];
         _senderLbl.lineBreakMode = NSLineBreakByTruncatingTail;
         [_senderLbl setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
-        [self.contentView addSubview:_senderLbl];
+        [_card addSubview:_senderLbl];
 
         _contextLbl = [[UILabel alloc] init];
         _contextLbl.font = [UIFont systemFontOfSize:13];
         _contextLbl.textColor = [UIColor secondaryLabelColor];
         _contextLbl.lineBreakMode = NSLineBreakByTruncatingTail;
         [_contextLbl setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-        [self.contentView addSubview:_contextLbl];
+        [_card addSubview:_contextLbl];
 
         _timeLbl = [[UILabel alloc] init];
         _timeLbl.font = [UIFont systemFontOfSize:11];
@@ -508,54 +536,54 @@ static void KWAlignAccessory(UITableViewCell *cell) {
         _timeLbl.textAlignment = NSTextAlignmentRight;
         [_timeLbl setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
         [_timeLbl setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-        [self.contentView addSubview:_timeLbl];
+        [_card addSubview:_timeLbl];
 
         _contentLbl = [[UILabel alloc] init];
         _contentLbl.font = [UIFont systemFontOfSize:15];
         _contentLbl.textColor = [UIColor labelColor];
         _contentLbl.numberOfLines = 2;
         _contentLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self.contentView addSubview:_contentLbl];
+        [_card addSubview:_contentLbl];
 
         _dot = [[UIView alloc] init];
         _dot.layer.cornerRadius = 3;
         [_dot setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-        [self.contentView addSubview:_dot];
+        [_card addSubview:_dot];
 
         _resultLbl = [[UILabel alloc] init];
         _resultLbl.font = [UIFont systemFontOfSize:12.5];
         _resultLbl.textColor = [UIColor secondaryLabelColor];
         _resultLbl.lineBreakMode = NSLineBreakByTruncatingTail;
-        [self.contentView addSubview:_resultLbl];
+        [_card addSubview:_resultLbl];
 
         for (UIView *v in @[_senderLbl, _contextLbl, _timeLbl, _contentLbl, _dot, _resultLbl]) {
             v.translatesAutoresizingMaskIntoConstraints = NO;
         }
 
         [NSLayoutConstraint activateConstraints:@[
-            [_senderLbl.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:10],
-            [_senderLbl.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
+            [_senderLbl.topAnchor constraintEqualToAnchor:_card.topAnchor constant:10],
+            [_senderLbl.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:16],
 
             [_contextLbl.leadingAnchor constraintEqualToAnchor:_senderLbl.trailingAnchor constant:6],
             [_contextLbl.centerYAnchor constraintEqualToAnchor:_senderLbl.centerYAnchor],
             [_contextLbl.trailingAnchor constraintLessThanOrEqualToAnchor:_timeLbl.leadingAnchor constant:-8],
 
             [_timeLbl.centerYAnchor constraintEqualToAnchor:_senderLbl.centerYAnchor],
-            [_timeLbl.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-10],
+            [_timeLbl.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-10],
 
             [_contentLbl.topAnchor constraintEqualToAnchor:_senderLbl.bottomAnchor constant:4],
-            [_contentLbl.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
-            [_contentLbl.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-10],
+            [_contentLbl.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:16],
+            [_contentLbl.trailingAnchor constraintEqualToAnchor:_card.trailingAnchor constant:-10],
 
             [_dot.topAnchor constraintEqualToAnchor:_contentLbl.bottomAnchor constant:9],
-            [_dot.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:16],
+            [_dot.leadingAnchor constraintEqualToAnchor:_card.leadingAnchor constant:16],
             [_dot.widthAnchor constraintEqualToConstant:6],
             [_dot.heightAnchor constraintEqualToConstant:6],
 
             [_resultLbl.leadingAnchor constraintEqualToAnchor:_dot.trailingAnchor constant:6],
             [_resultLbl.centerYAnchor constraintEqualToAnchor:_dot.centerYAnchor],
-            [_resultLbl.trailingAnchor constraintLessThanOrEqualToAnchor:self.contentView.trailingAnchor constant:-10],
-            [_resultLbl.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-10],
+            [_resultLbl.trailingAnchor constraintLessThanOrEqualToAnchor:_card.trailingAnchor constant:-10],
+            [_resultLbl.bottomAnchor constraintEqualToAnchor:_card.bottomAnchor constant:-10],
         ]];
     }
     return self;
@@ -563,7 +591,34 @@ static void KWAlignAccessory(UITableViewCell *cell) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
+    _card.frame = KWCardRectInContentView(self);
+    [_card layoutIfNeeded];
     KWAlignAccessory(self);
+}
+
++ (NSString *)kw_cleanContent:(NSString *)raw {
+    NSString *c = raw ?: @"";
+    c = [c stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    c = [c stringByReplacingOccurrencesOfString:@"\n" withString:@"  "];
+    return c;
+}
+
++ (CGFloat)heightForEvent:(NSDictionary *)ev cardWidth:(CGFloat)cardWidth {
+    NSString *content = [self kw_cleanContent:ev[@"content"]];
+    UIFont *cf = [UIFont systemFontOfSize:15];
+    UIFont *sf = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    UIFont *rf = [UIFont systemFontOfSize:12.5];
+    CGFloat textW = MAX(40.0, cardWidth - 16.0 - 10.0);
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    CGRect r = [content boundingRectWithSize:CGSizeMake(textW, 1000)
+                                     options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                  attributes:@{NSFontAttributeName: cf, NSParagraphStyleAttributeName: ps}
+                                     context:nil];
+    CGFloat ch = ceil(r.size.height);
+    if (ch < 1.0) ch = ceil(cf.lineHeight);
+    ch = MIN(ch, ceil(cf.lineHeight * 2.0));
+    return 10.0 + ceil(sf.lineHeight) + 4.0 + ch + 9.0 + ceil(rf.lineHeight) + 10.0;
 }
 
 - (void)configureWithEvent:(NSDictionary *)ev {
@@ -587,10 +642,7 @@ static void KWAlignAccessory(UITableViewCell *cell) {
     NSTimeInterval ts = [ev[@"ts"] doubleValue];
     self.timeLbl.text = ts > 0 ? [df stringFromDate:[NSDate dateWithTimeIntervalSince1970:ts]] : @"";
 
-    NSString *content = ev[@"content"] ?: @"";
-    content = [content stringByReplacingOccurrencesOfString:@"\r" withString:@""];
-    content = [content stringByReplacingOccurrencesOfString:@"\n" withString:@"  "];
-    self.contentLbl.text = content;
+    self.contentLbl.text = [[self class] kw_cleanContent:ev[@"content"]];
 
     BOOL replied = [ev[@"outcome"] isEqualToString:@"replied"];
     NSString *line = KWDiagEventResultLine(ev);
@@ -805,20 +857,6 @@ void KWGlassTable(UITableView *tv) {
 
 #pragma mark 分段玻璃卡片（一组一个框：首/末行圆角切片无缝拼成一张卡）
 
-// cell 内容区（卡片矩形，cell 坐标系）；若 contentView 被撑成整屏宽则退回 16pt 边距
-static CGRect KWGlassCardRectInCell(UITableViewCell *cell) {
-    CGRect cv = cell.contentView.frame;
-    UIView *sv = cell.superview;
-    UIView *host = sv ?: cell;
-    CGFloat hostW = host.bounds.size.width;
-    if (hostW < 1.0) return cv;
-    if (cv.size.width >= hostW - 2.0 || cv.size.width < 40.0) {
-        CGFloat ox = (sv ? cell.frame.origin.x : 0.0);
-        cv = CGRectMake(16.0 - ox, cv.origin.y, MAX(1.0, hostW - 32.0), cv.size.height);
-    }
-    return cv;
-}
-
 /// 一行卡片切片：只填自己那一行 + 画外侧轮廓线（首行圆上、末行圆下），
 /// 相邻行无缝拼接 = 整段一张卡；不依赖表格几何重算，UIKit 摆好 contentView 就自然对齐
 @interface KWGlassSliceView : UIView
@@ -854,7 +892,10 @@ static CGRect KWGlassCardRectInCell(UITableViewCell *cell) {
 
 - (void)setFrame:(CGRect)frame {
     if ([self.superview isKindOfClass:[UITableViewCell class]]) {
-        frame = KWGlassCardRectInCell((UITableViewCell *)self.superview);
+        UITableViewCell *cell = (UITableViewCell *)self.superview;
+        CGRect r = KWCardRectInCell(cell);
+        if (r.size.height <= 1.0 && frame.size.height > 1.0) r.size.height = frame.size.height;
+        frame = r;
     }
     [super setFrame:frame];
 }
@@ -949,7 +990,10 @@ static CGRect KWGlassCardRectInCell(UITableViewCell *cell) {
 
 - (void)setFrame:(CGRect)frame {
     if ([self.superview isKindOfClass:[UITableViewCell class]]) {
-        frame = KWGlassCardRectInCell((UITableViewCell *)self.superview);
+        UITableViewCell *cell = (UITableViewCell *)self.superview;
+        CGRect r = KWCardRectInCell(cell);
+        if (r.size.height <= 1.0 && frame.size.height > 1.0) r.size.height = frame.size.height;
+        frame = r;
     }
     [super setFrame:frame];
 }
@@ -1106,7 +1150,7 @@ static UIView *KWGlassLabelView(NSString *text, CGFloat width, UIFont *font, CGF
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     ps.lineSpacing = 2.5;
     ps.lineBreakMode = NSLineBreakByWordWrapping;
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(30, top, MAX(40.0, width - 60), MAX(1.0, h - extra + 4))];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(14, top, MAX(40.0, width - 60), MAX(1.0, h - extra + 4))];
     l.numberOfLines = 0;
     l.font = font;
     l.textColor = color;

@@ -60,6 +60,7 @@ typedef NS_ENUM(NSInteger, KWTickState) {
 #pragma mark - 诊断页消息事件（自适应高度，配合 automaticDimension）
 
 @interface KWEventCell : UITableViewCell
++ (CGFloat)heightForEvent:(NSDictionary *)ev cardWidth:(CGFloat)cardWidth;
 - (void)configureWithEvent:(NSDictionary *)ev;
 @end
 
