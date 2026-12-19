@@ -1,14 +1,11 @@
 //
 //  KWEngine.m
-//  1.5.0
+//  1.6.0
 //
-//  相比 1.3.0 的变化：
-//    · 同时挂 AsyncOnPreAddMsg:MsgWrap: 与 AddMsg:MsgWrap:，按会话+发送人+内容去重
-//    · 会话 id 优先取 -[CMessageWrap GetChatName]，其次 m_nsRealChatUsr，最后才按收发方向推
-//    · 全局开关未设置时默认开启（1.3.0 默认关，规则建了也不会回）
-//    · 自己发的消息默认参与匹配（自己测插件时不用再找第二台手机）
-//    · 所有取值走 respondsToSelector，取不到不再静默 return，而是记一条诊断
-//    · 每条消息的判定结果写进诊断日志，设置页里可以直接看
+//  1.6.0 相比 1.5.0：
+//    · 每条文本消息生成一个结构化事件（谁 / 哪个群 / 发了什么 / 结果 / 每条规则的判定），
+//      诊断页直接可读；不再刷原始日志行
+//    · 新增 statusLines，诊断页顶部只列关键状态
 //
 
 #import "KWEngine.h"
@@ -68,20 +65,10 @@ static BOOL KWBoolValue(id obj, NSString *selName, BOOL *out) {
     }
 }
 
-// 同样的日志 5 秒内只记一次，避免一条消息刷屏
-static void KWLogThrottled(NSString *key, NSString *msg) {
-    static NSMutableDictionary<NSString *, NSNumber *> *d = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ d = [NSMutableDictionary dictionary]; });
-
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    @synchronized (d) {
-        NSNumber *last = d[key];
-        if (last && now - last.doubleValue < 5.0) return;
-        d[key] = @(now);
-        if (d.count > 64) [d removeAllObjects];
-    }
-    KWDiagLog(@"%@", msg);
+static NSString *KWTrunc(NSString *s, NSUInteger max) {
+    if (![s isKindOfClass:[NSString class]]) return @"";
+    if (s.length <= max) return s;
+    return [[s substringToIndex:max] stringByAppendingString:@"…"];
 }
 
 #pragma mark - 账号 / 联系人
@@ -132,6 +119,22 @@ static NSString *KWNickname(NSString *wxid) {
     if (remark.length) return remark;
     if (nick.length)   return nick;
     return wxid ?: @"";
+}
+
+NSString *KWResolveName(NSString *wxid) {
+    if (!wxid.length) return @"";
+    if ([wxid isEqualToString:KWLocalWxid()]) return @"我";
+    id c = KWContactFor(wxid);
+    if (!c) return wxid;
+    NSString *remark = KWStr(c, @"m_nsRemark");
+    NSString *nick   = KWStr(c, @"m_nsNickName");
+    if (remark.length) return remark;
+    if (nick.length)   return nick;
+    return wxid;
+}
+
+BOOL KWContactKnown(NSString *wxid) {
+    return KWContactFor(wxid) != nil;
 }
 
 static NSString *KWFormatTime(NSString *fmt) {
@@ -352,7 +355,7 @@ static NSString *KWRoleName(NSInteger role) {
 }
 
 // 判定某人在群里的身份。
-// resolved = NO 表示群资料读不到、也没配手动名单 —— 此时调用方要跳过并写诊断，
+// resolved = NO 表示群资料读不到、也没配手动名单 —— 此时调用方要跳过并写明原因，
 // 不能放行，否则“只回群主/管理员”会变成“群里所有人都回”。
 static NSInteger KWRoleForRule(KWRule *r, NSString *groupId, NSString *wxid,
                                BOOL *resolved, BOOL *fromManual) {
@@ -525,9 +528,9 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        KWDiagLog(@"加载完成 · 版本 1.5.0 · domain=com.yg.kwreply");
+        KWDiagLog(@"加载完成 · 版本 1.6.0 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
-        KWDiagLog(@"规则 %lu 条 · 全局开关=%@",
+        KWDiagLog(@"规则 %lu 条 · 总开关=%@",
                   (unsigned long)[[KWStore shared] rules].count,
                   [KWStore shared].globalEnable ? @"开" : @"关");
     });
@@ -543,22 +546,14 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     Class wrapCls = KWClass(@"CMessageWrap");
     if (wrapCls && ![wrap isKindOfClass:wrapCls]) return;
 
-    if (KWInSend()) {                       // 自己刚发出去的那条，不参与匹配
-        return;
-    }
+    if (KWInSend()) return;                 // 自己刚发出去的那条，不参与匹配
 
     KWStore *store = [KWStore shared];
-    if (!store.globalEnable) {
-        KWLogThrottled(@"off", @"收到消息，但全局开关是关闭的 —— 到设置页打开“启用关键词回复”");
-        return;
-    }
 
-    // ---- 类型
+    // ---- 类型：只处理文本；图片/表情/链接直接略过，不进日志（否则群里表情包会刷屏）
     unsigned int msgType = 0;
     BOOL hasType = KWUIntValue(wrap, @"m_uiMessageType", &msgType);
-    if (hasType && msgType != 1 && msgType != 0) {
-        return;                              // 只处理文本
-    }
+    if (hasType && msgType != 1 && msgType != 0) return;
 
     // ---- 内容
     NSString *rawContent = KWStr(wrap, @"m_nsContent");
@@ -633,89 +628,135 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     }
 
     // ---- 去重：preAdd 与 AddMsg 会对同一条消息各回调一次（相隔毫秒）
-    // 键只用「发送人 + 内容」，因为两个 hook 里拿到的会话字段可能不一致
-    // 群消息带 "wxid:\n" 前缀，先剥掉再算去重键，否则 preAdd 与 AddMsg 两处的正文
-    // 形态不同，会绕过 4 秒去重、一条消息回两次
-    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
-
-    // ---- 去重：preAdd 与 AddMsg 会对同一条消息各回调一次（相隔毫秒）
     // 键只用「发送人 + 正文」，因为两个 hook 里拿到的会话字段可能不一致
+    // 群消息带 "wxid:\n" 前缀，先剥掉再算去重键，否则 preAdd 与 AddMsg 两处的正文
+    // 形态不同，会绕过去重、一条消息回两次
+    NSString *body = KWStripGroupPrefix(rawContent, fromUsr);
     NSString *dedupe = [NSString stringWithFormat:@"%@|%lu",
                         sender ?: @"", (unsigned long)body.hash];
     if (KWSeenRecently(dedupe)) return;
+
+    // ---- 从这里开始，无论回不回，这条消息都会出现在诊断页
+    NSMutableArray *steps = [NSMutableArray array];
+    NSMutableDictionary *ev = [NSMutableDictionary dictionary];
+    ev[@"ts"]         = @([[NSDate date] timeIntervalSince1970]);
+    ev[@"chatId"]     = chatId ?: @"";
+    ev[@"chatName"]   = KWResolveName(chatId) ?: chatId;
+    ev[@"isGroup"]    = @(isGroup);
+    ev[@"senderId"]   = sender ?: @"";
+    ev[@"senderName"] = (isSelf ? @"我" : KWResolveName(sender)) ?: sender ?: @"?";
+    ev[@"isSelf"]     = @(isSelf);
+    ev[@"content"]    = body ?: @"";
+    ev[@"outcome"]    = @"skipped";
+    ev[@"steps"]      = steps;
+    KWDiagAddMessageEvent(ev);
+
+    if (!store.globalEnable) {
+        ev[@"reason"] = @"总开关关着（设置页 → 启用关键词回复）";
+        return;
+    }
 
     // ---- 时间窗
     unsigned int ct = 0;
     if (KWUIntValue(wrap, @"m_uiCreateTime", &ct) && ct > 0) {
         NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - (NSTimeInterval)ct;
         if (age > 0 && age < 86400 * 7 && !store.timeoutEnable && age > 300.0) {
-            KWDiagLog(@"跳过：消息已过 %.0f 秒（>300），可在全局设置里关闭时间限制", age);
+            ev[@"reason"] = [NSString stringWithFormat:@"消息已经过去 %.0f 秒（超过 5 分钟）", age];
             return;
         }
     }
 
-    KWDiagLog(@"收到 chat=%@ from=%@ self=%d group=%d type=%@ len=%lu",
-              chatId, sender ?: @"?", isSelf, isGroup,
-              hasType ? [NSString stringWithFormat:@"%u", msgType] : @"?",
-              (unsigned long)rawContent.length);
-
     // ---- 规则
     NSArray<KWRule *> *rules = [store rules];
     if (rules.count == 0) {
-        KWDiagLog(@"  没有规则");
+        ev[@"reason"] = @"还没有规则";
         return;
     }
 
     NSMutableArray *matched = [NSMutableArray array];
+    NSString *mainReason = nil;
 
     for (NSUInteger i = 0; i < rules.count; i++) {
         KWRule *r = rules[i];
-        NSString *tag = [NSString stringWithFormat:@"  规则%lu(%@)", (unsigned long)(i + 1),
+        NSString *tag = [NSString stringWithFormat:@"规则%lu「%@」", (unsigned long)(i + 1),
                          r.name.length ? r.name : @"未命名"];
 
-        if (!r.enabled) { KWDiagLog(@"%@ 跳过：已关闭", tag); continue; }
-        if (isSelf && !r.allowSelf) {
-            KWDiagLog(@"%@ 跳过：这条是你自己发的，规则未允许自己触发", tag);
+        if (!r.enabled) {
+            [steps addObject:[NSString stringWithFormat:@"%@：规则是关闭的", tag]];
+            mainReason = @"规则是关闭的";
             continue;
         }
-        if (!KWInTimeWindow(r)) { KWDiagLog(@"%@ 跳过：不在设定时段", tag); continue; }
-
-        if (r.scope == KWScopePrivate && isGroup) { KWDiagLog(@"%@ 跳过：仅私聊", tag); continue; }
-        if (r.scope == KWScopeGroup && !isGroup)  { KWDiagLog(@"%@ 跳过：仅群聊", tag); continue; }
-
+        if (isSelf && !r.allowSelf) {
+            [steps addObject:[NSString stringWithFormat:@"%@：这是你自己发的消息，规则没开“允许自己触发”", tag]];
+            mainReason = @"自己发的消息不触发";
+            continue;
+        }
+        if (!KWInTimeWindow(r)) {
+            [steps addObject:[NSString stringWithFormat:@"%@：不在设定时段 %02ld:%02ld-%02ld:%02ld",
+                              tag, (long)r.hour1, (long)r.min1, (long)r.hour2, (long)r.min2]];
+            mainReason = @"不在设定时段";
+            continue;
+        }
+        if (r.scope == KWScopePrivate && isGroup) {
+            [steps addObject:[NSString stringWithFormat:@"%@：只作用于私聊，这是群消息", tag]];
+            mainReason = @"规则只作用于私聊";
+            continue;
+        }
+        if (r.scope == KWScopeGroup && !isGroup) {
+            [steps addObject:[NSString stringWithFormat:@"%@：只作用于群聊，这是私聊", tag]];
+            mainReason = @"规则只作用于群聊";
+            continue;
+        }
         if (r.scope == KWScopeInclude) {
             if (!KWListMatches(r.includeUsers, candidates, sender)) {
-                KWDiagLog(@"%@ 跳过：会话/发送人不在指定对象（会话=%@，指定=%@）",
-                          tag, chatId, r.includeUsers.count ? [r.includeUsers componentsJoinedByString:@","] : @"空");
+                [steps addObject:[NSString stringWithFormat:@"%@：%@不在指定对象里（指定了 %lu 个对象）",
+                                  tag, ev[@"senderName"], (unsigned long)r.includeUsers.count]];
+                mainReason = @"不在指定对象里";
                 continue;
             }
         }
         if (KWListMatches(r.excludeUsers, candidates, sender)) {
-            KWDiagLog(@"%@ 跳过：命中排除对象", tag);
+            [steps addObject:[NSString stringWithFormat:@"%@：%@在排除对象里", tag, ev[@"senderName"]]];
+            mainReason = @"在排除对象里";
             continue;
         }
 
         // 群内身份：指定群 + “群主/管理员” = 只回这两个身份，其他人一律不打扰
         NSInteger role = KWRoleMember;
         if (r.adminMode != KWAdminAny) {
-            if (!isGroup) { KWDiagLog(@"%@ 跳过：身份过滤只对群聊生效", tag); continue; }
-
+            if (!isGroup) {
+                [steps addObject:[NSString stringWithFormat:@"%@：身份过滤只对群聊生效，这是私聊", tag]];
+                mainReason = @"身份过滤只对群聊生效";
+                continue;
+            }
             BOOL resolved = NO, manual = NO;
             role = KWRoleForRule(r, chatId, sender, &resolved, &manual);
             if (!resolved) {
-                KWDiagLog(@"%@ 跳过：读不到群资料，无法确认 %@ 是不是群主/管理员。"
-                          "到规则里「补充管理员」手动选他，或把身份改成“不限”", tag, sender ?: @"?");
+                [steps addObject:[NSString stringWithFormat:
+                                  @"%@：读不到本群资料，确认不了 %@ 是不是群主/管理员"
+                                  @"（可到规则的「补充管理员」里手动选他）", tag, ev[@"senderName"]]];
+                mainReason = @"读不到群资料，确认不了身份";
                 continue;
             }
             if (r.adminMode == KWAdminOwner && role < KWRoleOwner) {
-                KWDiagLog(@"%@ 跳过：%@ 是%@，本规则只回群主", tag, sender ?: @"?", KWRoleName(role));
+                [steps addObject:[NSString stringWithFormat:@"%@：%@ 在群里是%@，规则只回群主",
+                                  tag, ev[@"senderName"], KWRoleName(role)]];
+                mainReason = [NSString stringWithFormat:@"发送人是%@，规则只回群主", KWRoleName(role)];
                 continue;
             }
             if (r.adminMode == KWAdminOwnerAdmin && role < KWRoleAdmin) {
-                KWDiagLog(@"%@ 跳过：%@ 是%@，本规则只回群主/管理员", tag, sender ?: @"?", KWRoleName(role));
+                [steps addObject:[NSString stringWithFormat:@"%@：%@ 在群里是%@，规则只回群主/管理员",
+                                  tag, ev[@"senderName"], KWRoleName(role)]];
+                mainReason = [NSString stringWithFormat:@"发送人是%@，规则只回群主/管理员", KWRoleName(role)];
                 continue;
             }
-            KWDiagLog(@"%@ 身份 ✓ %@%@", tag, KWRoleName(role), manual ? @"（手动名单）" : @"");
+            if (r.adminMode == KWAdminOwner && role >= KWRoleOwner) {
+                [steps addObject:[NSString stringWithFormat:@"%@：%@ 是%@%@，身份通过",
+                                  tag, ev[@"senderName"], KWRoleName(role), manual ? @"（手动名单）" : @""]];
+            } else if (r.adminMode == KWAdminOwnerAdmin && role >= KWRoleAdmin) {
+                [steps addObject:[NSString stringWithFormat:@"%@：%@ 是%@%@，身份通过",
+                                  tag, ev[@"senderName"], KWRoleName(role), manual ? @"（手动名单）" : @""]];
+            }
         } else if (isGroup && r.adminReplyText.length > 0) {
             BOOL resolved = NO, manual = NO;
             role = KWRoleForRule(r, chatId, sender, &resolved, &manual);
@@ -724,7 +765,8 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         // 关键词
         NSArray *kws = [r keywordList];
         if (r.searchMode != KWMatchAny && kws.count == 0) {
-            KWDiagLog(@"%@ 跳过：没填关键词", tag);
+            [steps addObject:[NSString stringWithFormat:@"%@：规则没填关键词", tag]];
+            mainReason = @"规则没填关键词";
             continue;
         }
 
@@ -737,8 +779,9 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
             }
         }
         if (hitKw == nil) {
-            KWDiagLog(@"%@ 跳过：关键词没命中（正文=%@）", tag,
-                      body.length > 24 ? [[body substringToIndex:24] stringByAppendingString:@"…"] : body);
+            [steps addObject:[NSString stringWithFormat:@"%@：没命中关键词（规则词=%@）",
+                              tag, [kws componentsJoinedByString:@"|"]]];
+            mainReason = @"关键词不匹配";
             continue;
         }
 
@@ -747,7 +790,10 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         if (r.cooldown > 0) {
             NSTimeInterval last = [store lastHitFor:coolKey];
             if (last > 0 && ([[NSDate date] timeIntervalSince1970] - last) < r.cooldown) {
-                KWDiagLog(@"%@ 跳过：冷却中（%ld 秒）", tag, (long)r.cooldown);
+                [steps addObject:[NSString stringWithFormat:
+                                  @"%@：命中关键词「%@」，但 %@ 还在冷却（%ld 秒内不重复回）",
+                                  tag, hitKw.length ? hitKw : @"任意", ev[@"senderName"], (long)r.cooldown]];
+                mainReason = @"冷却中";
                 continue;
             }
         }
@@ -755,15 +801,31 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         // 一次性
         NSString *onceKey = [NSString stringWithFormat:@"%@_%@_%@", r.ruleId, sender ?: @"", hitKw];
         if (r.oncePerUser && [store hasRepliedOnce:onceKey]) {
-            KWDiagLog(@"%@ 跳过：该用户已经回过一次", tag);
+            [steps addObject:[NSString stringWithFormat:
+                              @"%@：命中关键词「%@」，但已经给 %@ 回过一次（每人只回一次）",
+                              tag, hitKw.length ? hitKw : @"任意", ev[@"senderName"]]];
+            mainReason = @"这个人已经回过了（每人只回一次）";
             continue;
         }
 
-        KWDiagLog(@"%@ 命中 kw=%@", tag, hitKw.length ? hitKw : @"(任意)");
+        [steps addObject:[NSString stringWithFormat:@"%@：命中关键词「%@」✓",
+                          tag, hitKw.length ? hitKw : @"任意关键词"]];
         [matched addObject:@{@"rule": r, @"kw": hitKw, @"cool": coolKey,
                              @"once": onceKey, @"role": @(role)}];
         if (!store.hitAll) break;
     }
+
+    if (matched.count == 0) {
+        ev[@"reason"] = (rules.count == 1 && mainReason.length)
+                      ? mainReason
+                      : [NSString stringWithFormat:@"%lu 条规则都没有命中", (unsigned long)rules.count];
+        return;
+    }
+
+    // ---- 发送
+    NSMutableArray *replyTexts = [NSMutableArray array];
+    NSMutableArray *ruleNames  = [NSMutableArray array];
+    NSUInteger replyCount = 0;
 
     for (NSDictionary *m in matched) {
         KWRule *r      = m[@"rule"];
@@ -771,6 +833,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         NSString *cool = m[@"cool"];
         NSString *once = m[@"once"];
         NSInteger role = [m[@"role"] integerValue];
+        NSString *rn   = r.name.length ? r.name : @"未命名";
 
         NSString *reply = r.replyText ?: @"";
         if (role >= KWRoleAdmin && r.adminReplyText.length) {
@@ -800,7 +863,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 
         NSString *text = KWFillVariables(reply, kw, sender, body);
         if (!text.length) {
-            KWDiagLog(@"回复内容为空，跳过发送");
+            [steps addObject:[NSString stringWithFormat:@"%@：回复内容为空，没发", rn]];
             continue;
         }
 
@@ -812,21 +875,29 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
         // 兜底：同一会话同一规则 1 秒内不重复发
         NSString *guardKey = [NSString stringWithFormat:@"%@|%@", chatId, r.ruleId];
         if (KWJustReplied(guardKey, YES)) {
-            KWDiagLog(@"跳过：1 秒内已用同一规则对同一会话回过");
+            [steps addObject:[NSString stringWithFormat:@"%@：1 秒内已经对这条会话回过，防重跳过", rn]];
             continue;
         }
 
         [store setLastHit:[[NSDate date] timeIntervalSince1970] for:cool];
         if (r.oncePerUser) [store markRepliedOnce:once];
-        NSString *target = chatId;
+
+        NSString *sendTo = chatId;
         double delay = r.delaySeconds;
         __block NSString *sendText = text;
-        __block NSString *sendTo = target;
+
+        replyCount++;
+        [replyTexts addObject:text];
+        if (![ruleNames containsObject:rn]) [ruleNames addObject:rn];
+        ev[@"keyword"] = kw.length ? kw : @"任意关键词";
+        ev[@"delay"] = @(MAX([ev[@"delay"] doubleValue], delay));
 
         void (^fire)(void) = ^{
             BOOL ok = KWSendTextTo(sendTo, sendText);
-            KWDiagLog(@"发送%@ → %@（%lu 字）",
-                      ok ? @"成功" : @"失败", sendTo, (unsigned long)sendText.length);
+            ev[@"sendOK"] = @(ok);
+            if (!ok) {
+                [steps addObject:[NSString stringWithFormat:@"%@：发送失败（看下面系统日志）", rn]];
+            }
         };
 
         if (delay > 0.05) {
@@ -836,14 +907,62 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
             dispatch_async(dispatch_get_main_queue(), fire);
         }
     }
+
+    if (replyCount > 0) {
+        ev[@"outcome"]    = @"replied";
+        ev[@"replyCount"] = @(replyCount);
+        ev[@"ruleName"]   = [ruleNames componentsJoinedByString:@"、"];
+        ev[@"reply"]      = [replyTexts componentsJoinedByString:@"\n---\n"];
+    } else if (![ev[@"reason"] length]) {
+        ev[@"reason"] = @"命中了规则，但没发出去（内容为空或 1 秒内刚回过）";
+    }
 }
 
 #pragma mark - 自检
 
++ (NSArray<NSDictionary *> *)statusLines {
+    NSMutableArray *out = [NSMutableArray array];
+
+    NSString *hook = KWDiagHookState();
+    BOOL hookOK = [hook containsString:@"✓"];
+    [out addObject:@{@"title": @"注入钩子",
+                     @"value": hook,
+                     @"level": @(hookOK ? 0 : 2)}];
+
+    NSString *local = KWLocalWxid();
+    [out addObject:@{@"title": @"本机账号",
+                     @"value": local.length ? [NSString stringWithFormat:@"%@（%@）", KWResolveName(local), local]
+                                            : @"取不到（可能还没登录）",
+                     @"level": @(local.length ? 0 : 1)}];
+
+    KWStore *st = [KWStore shared];
+    [out addObject:@{@"title": @"总开关",
+                     @"value": st.globalEnable ? @"开" : @"关着 —— 不会回任何消息",
+                     @"level": @(st.globalEnable ? 0 : 2)}];
+    [out addObject:@{@"title": @"时间限制",
+                     @"value": st.timeoutEnable ? @"不限时长" : @"只回 5 分钟内的消息",
+                     @"level": @0}];
+    [out addObject:@{@"title": @"命中模式",
+                     @"value": st.hitAll ? @"全部命中都回" : @"只回第一条",
+                     @"level": @0}];
+
+    NSArray<KWRule *> *rules = [st rules];
+    NSUInteger on = 0;
+    for (KWRule *r in rules) if (r.enabled) on++;
+    NSString *ruleText = rules.count
+        ? [NSString stringWithFormat:@"%lu 条 · 启用 %lu 条", (unsigned long)rules.count, (unsigned long)on]
+        : @"还没有规则";
+    [out addObject:@{@"title": @"规则",
+                     @"value": ruleText,
+                     @"level": @(on > 0 ? 0 : (rules.count ? 1 : 2))}];
+
+    return out;
+}
+
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      1.5.0\n"];
+    [s appendFormat:@"版本      1.6.0\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
 
     NSString *wxid = KWLocalWxid();
@@ -897,7 +1016,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
                     [s appendFormat:@"  ✗ %@ %@ —— 联系人里查不到，可能是群已解散/号已删\n", u, name];
                     continue;
                 }
-                [s appendFormat:@"  ✓ %@ %@%@", u, name, isRoom ? @"（群）" : @"（联系人）"];
+                [s appendFormat:@"  ✓ %@ %@%@", u, KWResolveName(u), isRoom ? @"（群）" : @"（联系人）"];
 
                 if (isRoom) {
                     NSDictionary *gi = KWGroupInfo(u);
@@ -924,17 +1043,13 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
             NSMutableArray *an = [NSMutableArray array];
             for (NSUInteger j = 0; j < r.adminUsers.count; j++) {
                 NSString *u = r.adminUsers[j];
-                if (![u isKindOfClass:[NSString class]] || !u.length) continue;
+                if (![u isKindOfClass:[NSString class]] || ![u length]) continue;
                 NSString *nm = (j < r.adminNames.count) ? r.adminNames[j] : @"";
                 [an addObject:nm.length ? [NSString stringWithFormat:@"%@(%@)", nm, u] : u];
             }
             [s appendFormat:@"  手动管理员 %@\n", [an componentsJoinedByString:@"、"]];
         }
     }
-
-    [s appendString:@"\n—— 说明 ——\n"];
-    [s appendString:@"· 规则改完必须点右上角“存储”，返回列表看到开关是绿的才生效。\n"];
-    [s appendString:@"· 下面“事件”区会实时记录每条消息被哪条规则跳过，先发一条消息再看。\n"];
     return s;
 }
 

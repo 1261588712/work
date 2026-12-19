@@ -11,6 +11,13 @@
 //    [MMUINavigationController initWithRootViewController:] 后 present
 //  回调为 -OnSelectSessions:SessionSelectController:，数组元素取 m_nsUsrName。
 //
+//  1.6.0：多选加固
+//    · 「最多可选数量」「多选开关」两个属性的 setter 名字各版本不一致，
+//      这里把所有常见命名都设一遍，命中哪个算哪个；再叠一层 KVC 兜底
+//    · 回调既认复数（多选）也认单数（单选），单个选中照样返回数组
+//    · 上层改成「追加」语义：哪怕这个版本的微信选择器一次只回一个，
+//      选几次就攒几个，结果同样是多个
+//
 
 #import "KWSelect.h"
 #import <objc/message.h>
@@ -43,6 +50,47 @@ static NSString *KWStrOf(id o, NSArray<NSString *> *sels) {
         if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) return v;
     }
     return nil;
+}
+
+#pragma mark - 多选开关
+
+/// 把「最多可选 N 个」「多选模式」这两个意图用各种可能的属性名设一遍
+static void KWEnableMultiSelect(id vc, NSInteger maxCount) {
+    NSInteger cap = maxCount > 0 ? maxCount : 200;
+
+    NSArray<NSString *> *countSels = @[@"setMaxSelectionCount:",
+                                       @"setM_uiMaxSelectCount:",
+                                       @"setM_maxSelectCount:",
+                                       @"setMaxSelectCount:",
+                                       @"setM_nMaxSelectCount:",
+                                       @"setM_uMaxSelectCount:",
+                                       @"setM_iMaxSelectCount:",
+                                       @"setM_uiMaxSelectionCount:",
+                                       @"setMaxCount:"];
+    for (NSString *n in countSels) KWSetInt(vc, n, cap);
+
+    NSArray<NSString *> *multiSels = @[@"setM_bShowMultiSelectRightBtn:",
+                                      @"setM_bShowMultiSelectBtn:",
+                                      @"setM_bMultiSelect:",
+                                      @"setM_bMutilSelect:",
+                                      @"setM_bEnableMultiSelect:",
+                                      @"setM_bSupportMultiSelect:",
+                                      @"setM_bCanMultiSelect:",
+                                      @"setM_bSelectionModeMulti:",
+                                      @"setBMultiSelect:"];
+    for (NSString *n in multiSels) KWSetInt(vc, n, 1);
+
+    // KVC 兜底：属性在，但 setter 名字不在上面列表里
+    for (NSString *k in @[@"m_uiMaxSelectCount", @"m_maxSelectCount", @"maxSelectCount",
+                          @"m_uiMaxSelectionCount", @"m_bMultiSelect", @"m_bMutilSelect",
+                          @"m_bEnableMultiSelect", @"m_bShowMultiSelectRightBtn"]) {
+        @try {
+            id old = [vc valueForKey:k];
+            if ([old isKindOfClass:[NSNumber class]]) {
+                [vc setValue:@(cap) forKey:k];
+            }
+        } @catch (NSException *e) {}
+    }
 }
 
 #pragma mark - 存活表
@@ -93,9 +141,8 @@ static NSMutableArray *KWLivePickers(void) {
 
     KWSetObj(vc, @"setM_delegate:", picker);
     KWSetInt(vc, @"setM_commonSearchScene:", 8);
-    KWSetInt(vc, @"setMaxSelectionCount:", maxCount > 0 ? maxCount : 200);
+    KWEnableMultiSelect(vc, maxCount);
     KWSetInt(vc, @"setUseNewSearchBar:", 1);
-    KWSetInt(vc, @"setM_bShowMultiSelectRightBtn:", 1);
     KWSetInt(vc, @"setM_bKeepCurViewAfterSelect:", 1);
     if (onlyGroup) KWSetInt(vc, @"setM_onlyChatRoom:", 1);
 
@@ -137,7 +184,7 @@ static NSMutableArray *KWLivePickers(void) {
     });
 }
 
-#pragma mark 回调（大小写两种都实现，不同版本调用不同）
+#pragma mark 回调（大小写、单复数、无 controller 版都实现，不同版本调用不同）
 
 - (void)OnSelectSessions:(NSArray *)sessions SessionSelectController:(id)controller {
     [self handleSessions:sessions];
@@ -147,21 +194,73 @@ static NSMutableArray *KWLivePickers(void) {
     [self handleSessions:sessions];
 }
 
+- (void)OnSelectSessions:(NSArray *)sessions {
+    [self handleSessions:sessions];
+}
+
+- (void)onSelectSessions:(NSArray *)sessions {
+    [self handleSessions:sessions];
+}
+
+// 单选版本：只回一个会话对象
+- (void)OnSelectSession:(id)session SessionSelectController:(id)controller {
+    [self handleSessions:session ? @[session] : @[]];
+}
+
+- (void)onSelectSession:(id)session SessionSelectController:(id)controller {
+    [self handleSessions:session ? @[session] : @[]];
+}
+
+- (void)OnSelectSession:(id)session SessionSelectController:(id)controller confirmed:(BOOL)confirmed {
+    [self handleSessions:session ? @[session] : @[]];
+}
+
 - (void)didMultiSelectContact:(NSArray *)contacts {
     [self handleSessions:contacts];
 }
 
+- (void)OnSelectContacts:(NSArray *)contacts SessionSelectController:(id)controller {
+    [self handleSessions:contacts];
+}
+
 - (void)handleSessions:(NSArray *)sessions {
+    if (![sessions isKindOfClass:[NSArray class]]) {
+        if (sessions) sessions = @[sessions];
+        else sessions = @[];
+    }
+
     NSMutableArray *ids   = [NSMutableArray array];
     NSMutableArray *names = [NSMutableArray array];
 
     for (id s in sessions) {
-        NSString *uid = KWStrOf(s, @[@"m_nsUsrName", @"m_nsUserName", @"userName", @"m_nsUserName"]);
-        if ([uid isKindOfClass:[NSString class]] && uid.length == 0) uid = nil;
-        if (!uid.length && [s isKindOfClass:[NSString class]]) uid = s;
-        if (!uid.length) continue;
+        NSString *uid = nil;
+        if ([s isKindOfClass:[NSString class]]) {
+            uid = (NSString *)s;
+        } else {
+            uid = KWStrOf(s, @[@"m_nsUsrName", @"m_nsUserName", @"userName", @"m_nsUserName"]);
+            if (!uid.length) {
+                // 有些版本回的是包装对象，真正的联系人挂在 m_contact 上
+                id c = nil;
+                @try { c = [s valueForKey:@"m_contact"]; } @catch (NSException *e) {}
+                if (c && ![c isKindOfClass:[NSString class]]) {
+                    uid = KWStrOf(c, @[@"m_nsUsrName", @"m_nsUserName", @"userName"]);
+                }
+            }
+        }
+        if (!uid.length || ![uid isKindOfClass:[NSString class]]) continue;
+        if ([ids containsObject:uid]) continue;
 
-        NSString *nm = KWStrOf(s, @[@"m_nsRemark", @"m_nsNickName", @"nickName", @"m_nsRemarkName"]);
+        NSString *nm = nil;
+        if (![s isKindOfClass:[NSString class]]) {
+            nm = KWStrOf(s, @[@"m_nsRemark", @"m_nsNickName", @"nickName", @"m_nsRemarkName"]);
+            if (!nm.length) {
+                id c = nil;
+                @try { c = [s valueForKey:@"m_contact"]; } @catch (NSException *e) {}
+                if (c && ![c isKindOfClass:[NSString class]]) {
+                    nm = KWStrOf(c, @[@"m_nsRemark", @"m_nsNickName", @"nickName"]);
+                }
+            }
+        }
         [ids addObject:uid];
         [names addObject:(nm.length ? nm : uid)];
     }

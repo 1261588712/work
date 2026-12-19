@@ -1,5 +1,7 @@
 //
 //  KWSettingVC.m
+//  1.6.0：指定对象改成「可多个、可追加、可逐个删」的列表；
+//         诊断页改成表格式列表：一行一条消息（谁 · 哪个群 · 说了什么 · 结果），点进去看完整判定
 //
 
 #import "KWSettingVC.h"
@@ -9,35 +11,75 @@
 #import "KWEngine.h"
 #import "KWDiag.h"
 
-#pragma mark - 诊断页
+#pragma mark - 通用文本页（消息详情 / 规则自检共用）
 
-@interface KWLogVC : UIViewController
-@property (nonatomic, strong) UITextView *tv;
+@interface KWTextVC : UIViewController
+@property (nonatomic, copy) NSString *titleText;
+@property (nonatomic, copy) NSString *bodyText;
 @end
 
-@implementation KWLogVC
+@implementation KWTextVC {
+    UITextView *_tv;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"诊断与自检";
+    self.title = self.titleText;
     self.view.backgroundColor = [UIColor systemBackgroundColor];
 
     UITextView *tv = [[UITextView alloc] initWithFrame:self.view.bounds];
     tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     tv.editable = NO;
+    tv.selectable = YES;
     tv.alwaysBounceVertical = YES;
-    tv.textContainerInset = UIEdgeInsetsMake(12, 12, 40, 12);
-    tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    tv.textContainerInset = UIEdgeInsetsMake(14, 14, 40, 14);
+    tv.font = [UIFont systemFontOfSize:14];
+    tv.textColor = [UIColor labelColor];
+    tv.text = self.bodyText ?: @"";
     [self.view addSubview:tv];
-    self.tv = tv;
+    _tv = tv;
+
+    UIBarButtonItem *copy = [[UIBarButtonItem alloc] initWithTitle:@"复制"
+                                                             style:UIBarButtonItemStylePlain
+                                                            target:self action:@selector(copyAll:)];
+    self.navigationItem.rightBarButtonItem = copy;
+}
+
+- (void)copyAll:(UIBarButtonItem *)item {
+    UIPasteboard.generalPasteboard.string = self.bodyText ?: @"";
+    item.title = @"已复制";
+    __weak UIBarButtonItem *weakItem = item;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ weakItem.title = @"复制"; });
+}
+
+@end
+
+#pragma mark - 诊断页（运行状态 + 消息列表 + 系统）
+
+@interface KWLogVC : UITableViewController
+@end
+
+@implementation KWLogVC {
+    NSArray<NSDictionary *> *_status;
+    NSArray<NSDictionary *> *_events;   // 新 → 旧
+    NSArray<NSString *> *_sys;          // 新 → 旧
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"诊断与日志";
+    self.tableView.tableFooterView = [[UIView alloc] init];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 56;
 
     UIBarButtonItem *refresh = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
-                             target:self action:@selector(refresh)];
-    UIBarButtonItem *copy = [[UIBarButtonItem alloc]
+                             target:self action:@selector(refreshData)];
+    UIBarButtonItem *more = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAction
-                             target:self action:@selector(share)];
-    self.navigationItem.rightBarButtonItems = @[refresh, copy];
+                             target:self action:@selector(moreTapped)];
+    self.navigationItem.rightBarButtonItems = @[more, refresh];
 
     if (!self.navigationController || self.navigationController.viewControllers.count <= 1) {
         self.navigationItem.leftBarButtonItem =
@@ -45,28 +87,433 @@
                                              style:UIBarButtonItemStylePlain
                                             target:self action:@selector(closeSelf)];
     }
-
-    [self refresh];
+    [self refreshData];
 }
 
-- (NSString *)compose {
-    return [NSString stringWithFormat:@"%@\n\n—— 事件（最近 400 条，发消息后回来点右上角刷新）——\n%@",
-            [KWEngine selfCheck], KWDiagText()];
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshData];
 }
 
-- (void)refresh {
-    self.tv.text = [self compose];
-}
+- (void)refreshData {
+    _status = [KWEngine statusLines];
 
-- (void)share {
-    UIActivityViewController *ac =
-        [[UIActivityViewController alloc] initWithActivityItems:@[[self compose]] applicationActivities:nil];
-    ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.firstObject;
-    [self presentViewController:ac animated:YES completion:nil];
+    NSMutableArray *rev = [NSMutableArray array];
+    for (NSDictionary *ev in [[KWDiagMessageEvents() reverseObjectEnumerator] allObjects]) {
+        [rev addObject:ev];
+        if (rev.count >= 100) break;
+    }
+    _events = rev;
+
+    NSMutableArray *sys = [NSMutableArray array];
+    for (NSString *line in [[KWDiagSysLogs() reverseObjectEnumerator] allObjects]) {
+        [sys addObject:line];
+        if (sys.count >= 40) break;
+    }
+    _sys = sys;
+
+    [self.tableView reloadData];
 }
 
 - (void)closeSelf {
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)moreTapped {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:nil
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    [ac addAction:[UIAlertAction actionWithTitle:@"分享 / 复制全部记录" style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) { [self shareAll]; }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"清空记录" style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction *a) {
+        KWDiagClear();
+        [self refreshData];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.firstObject;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)shareAll {
+    UIActivityViewController *ac =
+        [[UIActivityViewController alloc] initWithActivityItems:@[KWDiagPlainText()] applicationActivities:nil];
+    ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.firstObject;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)kw_push:(UIViewController *)vc {
+    if (self.navigationController) {
+        [self.navigationController pushViewController:vc animated:YES];
+    } else {
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+        nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        [self presentViewController:nav animated:YES completion:nil];
+    }
+}
+
+#pragma mark 表格
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    if (s == 0) return (NSInteger)_status.count + 1;         // 最后一行：规则自检
+    if (s == 1) return _events.count ? (NSInteger)_events.count : 1;
+    return _sys.count ? (NSInteger)_sys.count : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    if (s == 0) return @"运行状态";
+    if (s == 1) return [NSString stringWithFormat:@"最近消息（%lu 条 · 新的在上）",
+                        (unsigned long)_events.count];
+    return [NSString stringWithFormat:@"系统（%lu 条）", (unsigned long)_sys.count];
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    if (s == 0) return @"只列关键状态；红字 = 会影响回复的问题。点最后一行看每条规则的对象、群主、管理员。";
+    if (s == 1) return @"一行一条消息：谁、在哪个群/私聊、说了什么、最后回没回。点进去看这条消息的完整判定过程；发完消息回来点右上角刷新。";
+    return nil;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == 0) {
+        // 最后一行：规则自检入口
+        if (ip.row >= (NSInteger)_status.count) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                             reuseIdentifier:nil];
+            cell.textLabel.text = @"每条规则的详细自检";
+            cell.textLabel.font = [UIFont systemFontOfSize:15];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            return cell;
+        }
+
+        NSDictionary *st = _status[ip.row];
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                                         reuseIdentifier:nil];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = st[@"title"];
+        cell.textLabel.font = [UIFont systemFontOfSize:15];
+
+        NSInteger level = [st[@"level"] integerValue];
+        cell.detailTextLabel.text = st[@"value"];
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:13];
+        if (level >= 2) {
+            cell.detailTextLabel.textColor = [UIColor systemRedColor];
+        } else if (level == 1) {
+            cell.detailTextLabel.textColor = [UIColor systemOrangeColor];
+        } else {
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        }
+        return cell;
+    }
+
+    if (ip.section == 1) {
+        if (!_events.count) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                             reuseIdentifier:nil];
+            cell.textLabel.text = @"还没有消息记录";
+            cell.detailTextLabel.text = nil;
+            cell.textLabel.textColor = [UIColor secondaryLabelColor];
+            cell.textLabel.font = [UIFont systemFontOfSize:14];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+
+        NSDictionary *ev = _events[ip.row];
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                                         reuseIdentifier:nil];
+        cell.textLabel.text = KWDiagEventHeadline(ev);
+        cell.textLabel.font = [UIFont systemFontOfSize:15];
+        cell.textLabel.numberOfLines = 2;
+
+        cell.detailTextLabel.text = KWDiagEventResultLine(ev);
+        cell.detailTextLabel.numberOfLines = 0;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:13];
+
+        BOOL replied = [ev[@"outcome"] isEqualToString:@"replied"];
+        if (replied && ev[@"sendOK"] && ![ev[@"sendOK"] boolValue]) {
+            cell.detailTextLabel.textColor = [UIColor systemRedColor];
+        } else if (replied) {
+            cell.detailTextLabel.textColor = [UIColor systemGreenColor];
+        } else {
+            cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        }
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+
+    // 系统
+    if (!_sys.count) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                         reuseIdentifier:nil];
+        cell.textLabel.text = @"暂无系统事件";
+        cell.textLabel.textColor = [UIColor secondaryLabelColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:13];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                     reuseIdentifier:nil];
+    cell.textLabel.text = _sys[ip.row];
+    cell.textLabel.font = [UIFont systemFontOfSize:12];
+    cell.textLabel.textColor = [UIColor secondaryLabelColor];
+    cell.textLabel.numberOfLines = 2;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+
+    if (ip.section == 0) {
+        if (ip.row >= (NSInteger)_status.count) {
+            KWTextVC *vc = [[KWTextVC alloc] init];
+            vc.titleText = @"规则自检";
+            vc.bodyText = [KWEngine selfCheck];
+            [self kw_push:vc];
+        }
+        return;
+    }
+    if (ip.section == 1 && ip.row < (NSInteger)_events.count) {
+        KWTextVC *vc = [[KWTextVC alloc] init];
+        vc.titleText = @"消息详情";
+        vc.bodyText = KWDiagEventDetailText(_events[ip.row]);
+        [self kw_push:vc];
+    }
+}
+
+@end
+
+#pragma mark - 对象列表（指定对象 / 排除对象 / 补充管理员）
+
+static NSArray<NSString *> *KWIdsFor(KWRule *r, NSString *key) {
+    if ([key isEqualToString:@"includeUsers"]) return r.includeUsers ?: @[];
+    if ([key isEqualToString:@"excludeUsers"]) return r.excludeUsers ?: @[];
+    if ([key isEqualToString:@"adminUsers"])   return r.adminUsers ?: @[];
+    return @[];
+}
+
+static NSArray<NSString *> *KWNamesFor(KWRule *r, NSString *key) {
+    if ([key isEqualToString:@"includeUsers"]) return r.includeNames ?: @[];
+    if ([key isEqualToString:@"excludeUsers"]) return r.excludeNames ?: @[];
+    if ([key isEqualToString:@"adminUsers"])   return r.adminNames ?: @[];
+    return @[];
+}
+
+static void KWSetIdsFor(KWRule *r, NSString *key, NSArray *ids, NSArray *names) {
+    if ([key isEqualToString:@"includeUsers"]) {
+        r.includeUsers = ids; r.includeNames = names;
+    } else if ([key isEqualToString:@"excludeUsers"]) {
+        r.excludeUsers = ids; r.excludeNames = names;
+    } else {
+        r.adminUsers = ids; r.adminNames = names;
+    }
+}
+
+static NSString *KWTitleForKey(NSString *key) {
+    if ([key isEqualToString:@"includeUsers"]) return @"指定对象";
+    if ([key isEqualToString:@"excludeUsers"]) return @"排除对象";
+    return @"补充管理员";
+}
+
+@interface KWUserListVC : UITableViewController
+@property (nonatomic, strong) KWRule *rule;
+@property (nonatomic, copy)   NSString *fieldKey;
+@end
+
+@implementation KWUserListVC
+
+- (NSArray<NSString *> *)ids   { return KWIdsFor(self.rule, self.fieldKey); }
+- (NSArray<NSString *> *)names { return KWNamesFor(self.rule, self.fieldKey); }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = KWTitleForKey(self.fieldKey);
+    self.tableView.tableFooterView = [[UIView alloc] init];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 56;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
+                                                      target:self action:@selector(addTapped)];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+#pragma mark 表格
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1; }
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
+    return self.ids.count ? (NSInteger)self.ids.count : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+    if (!self.ids.count) return @"还没有选择";
+    return [NSString stringWithFormat:@"已选 %lu 个", (unsigned long)self.ids.count];
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+    return @"可以加多个：点右上角 ＋ 从微信会话列表选人/选群，每选完一次都会追加进来，再点 ＋ 继续加；"
+           @"也可以在 ＋ 里手动粘贴多个 wxid（逗号、空格或换行分隔）。\n"
+           @"加错了在列表里左滑删除单个。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (!self.ids.count) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                                         reuseIdentifier:nil];
+        cell.textLabel.text = @"还没有选择，点右上角 ＋ 添加";
+        cell.textLabel.textColor = [UIColor secondaryLabelColor];
+        cell.textLabel.font = [UIFont systemFontOfSize:14];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+
+    NSArray<NSString *> *ids   = self.ids;
+    NSArray<NSString *> *names = self.names;
+    NSString *uid = ids[ip.row];
+    NSString *nm  = (ip.row < (NSInteger)names.count && names[ip.row].length) ? names[ip.row] : uid;
+
+    BOOL isRoom = [uid hasSuffix:@"@chatroom"];
+    BOOL known  = KWContactKnown(uid);
+    if ([nm isEqualToString:uid] && known) nm = KWResolveName(uid);
+
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                                     reuseIdentifier:nil];
+    cell.textLabel.text = nm;
+    cell.textLabel.font = [UIFont systemFontOfSize:15];
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@%@",
+                                 uid, isRoom ? @"群聊" : @"联系人",
+                                 known ? @"" : @"（联系人里查不到）"];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
+    cell.detailTextLabel.textColor = known ? [UIColor secondaryLabelColor] : [UIColor systemOrangeColor];
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style
+forRowAtIndexPath:(NSIndexPath *)ip {
+    if (style != UITableViewCellEditingStyleDelete) return;
+    NSMutableArray *ids   = [NSMutableArray arrayWithArray:self.ids];
+    NSMutableArray *names = [NSMutableArray arrayWithArray:self.names];
+    while (names.count < ids.count) [names addObject:ids[names.count]];
+    if (ip.row >= (NSInteger)ids.count) return;
+
+    [ids removeObjectAtIndex:ip.row];
+    [names removeObjectAtIndex:ip.row];
+    KWSetIdsFor(self.rule, self.fieldKey, ids, names);
+    [tv reloadData];
+}
+
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (!self.ids.count) [self addTapped];
+}
+
+#pragma mark 添加 / 合并
+
+- (void)addTapped {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"添加对象"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    [ac addAction:[UIAlertAction actionWithTitle:@"从微信会话列表选择（追加）" style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) { [self pickNative]; }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"手动输入 wxid / 群 id（可多个）" style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) { [self inputManual]; }]];
+    if (self.ids.count) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"清空已选" style:UIAlertActionStyleDestructive
+                                             handler:^(UIAlertAction *a) {
+            KWSetIdsFor(self.rule, self.fieldKey, @[], @[]);
+            [self.tableView reloadData];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)pickNative {
+    if (![KWSelect available]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"当前微信版本没有原生会话选择器"
+                                                                    message:@"请用“手动输入 wxid / 群 id”添加，可一次粘贴多个。"
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    __weak KWUserListVC *weakSelf = self;
+    [KWSelect presentFrom:self
+                onlyGroup:NO
+                 maxCount:200
+                 selected:nil
+                   onDone:^(NSArray<NSString *> *ids, NSArray<NSString *> *names) {
+        KWUserListVC *s = weakSelf;
+        if (!s) return;
+        [s mergeIds:ids names:names];
+    }];
+}
+
+- (void)inputManual {
+    __weak KWUserListVC *weakSelf = self;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"手动添加"
+                                                                message:@"多个用逗号、空格或换行分开。群 id 以 @chatroom 结尾。"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"wxid_xxx, 12345678@chatroom";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        KWUserListVC *s = weakSelf;
+        if (!s) return;
+        NSString *v = ac.textFields.firstObject.text ?: @"";
+        NSArray *parts = [v componentsSeparatedByCharactersInSet:
+                          [NSCharacterSet characterSetWithCharactersInString:@",，、;； \n\t"]];
+        NSMutableArray *ids = [NSMutableArray array];
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSString *p in parts) {
+            NSString *t = [p stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length) { [ids addObject:t]; [names addObject:t]; }
+        }
+        [s mergeIds:ids names:names];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+/// 追加合并：已有的保留，新的按 id 去重后接在后面
+- (void)mergeIds:(NSArray *)newIds names:(NSArray *)newNames {
+    NSMutableArray *ids   = [NSMutableArray arrayWithArray:self.ids];
+    NSMutableArray *names = [NSMutableArray arrayWithArray:self.names];
+    while (names.count < ids.count) [names addObject:ids[names.count]];
+    if (names.count > ids.count) {
+        [names removeObjectsInRange:NSMakeRange(ids.count, names.count - ids.count)];
+    }
+
+    for (NSUInteger i = 0; i < newIds.count; i++) {
+        id raw = newIds[i];
+        if (![raw isKindOfClass:[NSString class]] || ![raw length]) continue;
+        NSString *uid = raw;
+        if ([ids containsObject:uid]) continue;
+
+        NSString *nm = @"";
+        if (i < newNames.count && [newNames[i] isKindOfClass:[NSString class]]) nm = newNames[i];
+        if (!nm.length || [nm isEqualToString:uid]) {
+            NSString *resolved = KWResolveName(uid);
+            if (resolved.length) nm = resolved;
+        }
+        if (!nm.length) nm = uid;
+
+        [ids addObject:uid];
+        [names addObject:nm];
+    }
+
+    KWSetIdsFor(self.rule, self.fieldKey, ids, names);
+    [self.tableView reloadData];
 }
 
 @end
@@ -79,7 +526,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     KWFieldSwitch,
     KWFieldChoice,
     KWFieldNumber,
-    KWFieldUser,        // 会话/联系人选择器
+    KWFieldUser,        // 会话/联系人列表（可多个）
 };
 
 @interface KWField : NSObject
@@ -128,9 +575,9 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     KWField *f10 = [self f:@"作用范围" key:@"scope" kind:KWFieldChoice
                    choices:@[@"全局", @"指定的人/群", @"仅私聊", @"仅群聊"]];
     KWField *f11 = [self f:@"指定对象" key:@"includeUsers" kind:KWFieldUser
-                     hint:@"点此从会话列表勾选"];
+                     hint:@"可加多个：人和群都行，点进去管理"];
     KWField *f12 = [self f:@"排除对象" key:@"excludeUsers" kind:KWFieldUser
-                     hint:@"点此从会话列表勾选"];
+                     hint:@"可加多个，点进去管理"];
     KWField *f13 = [self f:@"允许自己触发" key:@"allowSelf" kind:KWFieldSwitch
                     hint:@"开着时，你自己在会话里发的关键词也会回"];
 
@@ -140,7 +587,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     KWField *f16 = [self f:@"群内身份" key:@"adminMode" kind:KWFieldChoice
                   choices:@[@"不限（任何人）", @"仅群主", @"群主 + 管理员"]];
     KWField *f18 = [self f:@"补充管理员" key:@"adminUsers" kind:KWFieldUser
-                    hint:@"选填。勾选后这些人一律按管理员对待，群资料读不到时靠它兜底"];
+                    hint:@"选填。可加多个；勾选后这些人一律按管理员对待，群资料读不到时靠它兜底"];
     KWField *f17 = [self f:@"管理员专属回复" key:@"adminReplyText" kind:KWFieldLongText
                     hint:@"留空则用上面的回复内容；仅群聊生效"];
 
@@ -170,9 +617,9 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     if ([f.key isEqualToString:@"name"])         return self.rule.name ?: @"";
     if ([f.key isEqualToString:@"replyText"])    return self.rule.replyText ?: @"";
     if ([f.key isEqualToString:@"adminReplyText"]) return self.rule.adminReplyText ?: @"";
-    if ([f.key isEqualToString:@"includeUsers"]) return [self.rule.includeUsers componentsJoinedByString:@","];
-    if ([f.key isEqualToString:@"excludeUsers"]) return [self.rule.excludeUsers componentsJoinedByString:@","];
-    if ([f.key isEqualToString:@"adminUsers"])   return [self.rule.adminUsers componentsJoinedByString:@","];
+    if ([f.key isEqualToString:@"includeUsers"]) return [[self idsFor:f] componentsJoinedByString:@","];
+    if ([f.key isEqualToString:@"excludeUsers"]) return [[self idsFor:f] componentsJoinedByString:@","];
+    if ([f.key isEqualToString:@"adminUsers"])   return [[self idsFor:f] componentsJoinedByString:@","];
     if ([f.key isEqualToString:@"delaySeconds"]) return [NSString stringWithFormat:@"%.2f", self.rule.delaySeconds];
     if ([f.key isEqualToString:@"cooldown"])     return [NSString stringWithFormat:@"%ld", (long)self.rule.cooldown];
     if ([f.key isEqualToString:@"timeRange"]) {
@@ -193,27 +640,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     return NO;
 }
 
-- (NSArray *)idsFor:(KWField *)f {
-    if ([f.key isEqualToString:@"includeUsers"]) return self.rule.includeUsers;
-    if ([f.key isEqualToString:@"excludeUsers"]) return self.rule.excludeUsers;
-    return self.rule.adminUsers;
-}
-
-- (NSArray *)namesFor:(KWField *)f {
-    if ([f.key isEqualToString:@"includeUsers"]) return self.rule.includeNames;
-    if ([f.key isEqualToString:@"excludeUsers"]) return self.rule.excludeNames;
-    return self.rule.adminNames;
-}
-
-- (void)setIds:(NSArray *)ids names:(NSArray *)names for:(KWField *)f {
-    if ([f.key isEqualToString:@"includeUsers"]) {
-        self.rule.includeUsers = ids; self.rule.includeNames = names;
-    } else if ([f.key isEqualToString:@"excludeUsers"]) {
-        self.rule.excludeUsers = ids; self.rule.excludeNames = names;
-    } else {
-        self.rule.adminUsers = ids; self.rule.adminNames = names;
-    }
-}
+- (NSArray *)idsFor:(KWField *)f   { return KWIdsFor(self.rule, f.key); }
+- (NSArray *)namesFor:(KWField *)f { return KWNamesFor(self.rule, f.key); }
 
 - (NSString *)detailFor:(KWField *)f {
     if (f.kind == KWFieldUser) {
@@ -255,13 +683,14 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
         return @"回复内容支持变量：[时间][年][月][日][时][分][秒][星期][网名][备注][关键词][原文]";
     }
     if (s == 2) {
-        return @"指定/排除对象点进去即可从微信会话列表勾选，支持群聊与私聊；再点一次可重选或清空。";
+        return @"指定对象 / 排除对象都可以加多个：点进去改用列表管理，右上角 ＋ 可以一次次追加，也能一次粘贴多个 wxid。\n"
+               @"指定对象里混着人和群时：写人就只对那个人的私聊和他的群消息生效，写群（@chatroom 结尾）就只对那个群生效。";
     }
     if (s == 3) {
-        return @"用途：作用范围选“指定的人/群”、指定对象勾选某个群，身份选“群主 + 管理员”，"
-               @"这个群就只回群主和管理员，其他人发什么都不回。\n"
+        return @"用途：作用范围选“指定的人/群”、指定对象加进一个或多个群，身份选“群主 + 管理员”，"
+               @"这些群就只回群主和管理员，其他人发什么都不回。\n"
                @"身份取自群资料的群主与管理员列表；读不到群资料时会跳过该群，"
-               @"这时在“补充管理员”里手动勾选谁能触发即可。";
+               @"这时在“补充管理员”里手动加入谁能触发即可（可加多个）。";
     }
     return nil;
 }
@@ -303,9 +732,17 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     KWField *f = _sections[ip.section][ip.row];
     if (f.kind == KWFieldSwitch) return;
 
-    // 指定/排除对象：直接调微信原生的会话多选面板
-    if (f.kind == KWFieldUser && [KWSelect available]) {
-        [self pickUsersFor:f];
+    // 指定/排除对象、补充管理员：进列表页，可加多个、可删单个
+    if (f.kind == KWFieldUser) {
+        KWUserListVC *vc = [[KWUserListVC alloc] initWithStyle:UITableViewStyleGrouped];
+        vc.rule = self.rule;
+        vc.fieldKey = f.key;
+        if (self.navigationController) {
+            [self.navigationController pushViewController:vc animated:YES];
+        } else {
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+            [self presentViewController:nav animated:YES completion:nil];
+        }
         return;
     }
 
@@ -354,17 +791,6 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     if ([f.key isEqualToString:@"delaySeconds"]) self.rule.delaySeconds = [v doubleValue];
     if ([f.key isEqualToString:@"cooldown"])     self.rule.cooldown = [v integerValue];
 
-    if ([f.key isEqualToString:@"includeUsers"] ||
-        [f.key isEqualToString:@"excludeUsers"] ||
-        [f.key isEqualToString:@"adminUsers"]) {
-        NSMutableArray *arr = [NSMutableArray array];
-        for (NSString *s in [v componentsSeparatedByString:@","]) {
-            NSString *t = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-            if (t.length) [arr addObject:t];
-        }
-        [self setIds:arr names:arr for:f];
-    }
-
     if ([f.key isEqualToString:@"timeRange"]) {
         NSArray *parts = [v componentsSeparatedByString:@"-"];
         if (parts.count == 2) {
@@ -376,52 +802,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     }
 }
 
-#pragma mark 对象选择
-
-- (void)pickUsersFor:(KWField *)f {
-    NSArray *curIds   = [self idsFor:f];
-    NSArray *curNames = [self namesFor:f];
-
-    if (!curIds.count) {
-        [self openPickerFor:f];
-        return;
-    }
-
-    NSString *msg = [NSString stringWithFormat:@"已选 %lu 个：%@",
-                     (unsigned long)curIds.count,
-                     (curNames.count == curIds.count ? [curNames componentsJoinedByString:@"、"]
-                                                     : [curIds componentsJoinedByString:@","])];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:f.title
-                                                              message:msg
-                                                       preferredStyle:UIAlertControllerStyleActionSheet];
-    [ac addAction:[UIAlertAction actionWithTitle:@"重新选择" style:UIAlertActionStyleDefault
-                                        handler:^(UIAlertAction *a) { [self openPickerFor:f]; }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"清空" style:UIAlertActionStyleDestructive
-                                        handler:^(UIAlertAction *a) {
-        [self setIds:@[] names:@[] for:f];
-        [self.tableView reloadData];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
-}
-
-- (void)openPickerFor:(KWField *)f {
-    BOOL isAdminList = [f.key isEqualToString:@"adminUsers"];
-    __weak KWEditVC *weakSelf = self;
-    [KWSelect presentFrom:self
-                onlyGroup:NO
-                 maxCount:isAdminList ? 50 : 200
-                 selected:[self idsFor:f]
-                   onDone:^(NSArray<NSString *> *ids, NSArray<NSString *> *names) {
-        KWEditVC *s = weakSelf;
-        if (!s) return;
-        [s setIds:ids names:names for:f];
-        [s.tableView reloadData];
-    }];
-}
-
 - (void)save {
-    if (!self.rule.keywords.length) {
+    if (!self.rule.keywords.length && self.rule.searchMode != 4) {
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"关键词不能为空"
                                                                   message:@"请先填写关键词"
                                                            preferredStyle:UIAlertControllerStyleAlert];
@@ -513,7 +895,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s != 0) return nil;
     return @"规则默认回 5 分钟内收到的消息，并且自己也触发（方便测试）。\n"
-           @"发一条消息后进“诊断与自检”，能看到它被哪条规则、因为什么原因跳过。";
+           @"发一条消息后进“诊断与日志”，能看到这条消息是谁在哪个群发的、被哪条规则回复/为什么没回。";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -539,8 +921,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
             cell.detailTextLabel.text = [KWStore shared].hitAll ? @"全部命中" : @"仅第一条";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
-            cell.textLabel.text = @"诊断与自检";
-            cell.detailTextLabel.text = @"看消息为什么没触发";
+            cell.textLabel.text = @"诊断与日志";
+            cell.detailTextLabel.text = @"看谁发了什么、为什么没回";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
     } else {
@@ -572,7 +954,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 0 && ip.row == 3) {
-        KWLogVC *vc = [[KWLogVC alloc] init];
+        KWLogVC *vc = [[KWLogVC alloc] initWithStyle:UITableViewStyleGrouped];
         [self kw_push:vc];
         return;
     }
