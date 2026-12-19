@@ -3,6 +3,7 @@
 //
 
 #import "KWUI.h"
+#import <objc/message.h>
 #import "KWDiag.h"
 
 #pragma mark - 颜色 / 头像
@@ -697,7 +698,7 @@ UIView *KWGlassBackdrop(CGRect frame) {
 
 static void KWGlassStyleNav(UIViewController *vc) {
     UINavigationController *nav = vc.navigationController;
-    if (@available(iOS 13.0, *)) {
+    {
         UINavigationBarAppearance *ap = [[UINavigationBarAppearance alloc] init];
         [ap configureWithTransparentBackground];
         ap.backgroundColor = [UIColor clearColor];
@@ -711,7 +712,7 @@ static void KWGlassStyleNav(UIViewController *vc) {
         ap.doneButtonAppearance = btn;
         ap.backButtonAppearance = btn;
         vc.navigationItem.standardAppearance = ap;
-        if (@available(iOS 15.0, *)) vc.navigationItem.scrollEdgeAppearance = ap;
+        vc.navigationItem.scrollEdgeAppearance = ap;
         vc.navigationItem.compactAppearance = ap;
     }
     if (nav) {
@@ -741,7 +742,11 @@ void KWGlassTable(UITableView *tv) {
     if (!tv) return;
     tv.backgroundColor = [UIColor clearColor];
     tv.separatorStyle = UITableViewCellSeparatorStyleNone;
-    if (@available(iOS 15.0, *)) tv.sectionHeaderTopPadding = 0;
+    // iOS 15 的 sectionHeaderTopPadding 走运行时调用，避免 @available 生成弱链接符号
+    SEL shp = NSSelectorFromString(@"setSectionHeaderTopPadding:");
+    if ([tv respondsToSelector:shp]) {
+        ((void (*)(id, SEL, double))objc_msgSend)(tv, shp, 0.0);
+    }
 }
 
 #pragma mark 悬浮行卡片（背景视图，自动对齐 cell 内容区）
@@ -764,7 +769,7 @@ void KWGlassTable(UITableView *tv) {
         _card.userInteractionEnabled = NO;
         _card.layer.borderWidth = 1.0;
         _card.layer.masksToBounds = NO;
-        if (@available(iOS 13.0, *)) _card.layer.cornerCurve = kCACornerCurveContinuous;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.shadowColor = [UIColor blackColor].CGColor;
         _card.layer.shadowRadius = 12;
         _card.layer.shadowOffset = CGSizeMake(0, 4);
@@ -831,7 +836,7 @@ void KWGlassTable(UITableView *tv) {
 
 void KWGlassCell(UITableViewCell *cell) {
     if (!cell) return;
-    if (@available(iOS 14.0, *)) cell.backgroundConfiguration = nil;
+    cell.backgroundConfiguration = nil;
     cell.backgroundColor = [UIColor clearColor];
     cell.contentView.backgroundColor = [UIColor clearColor];
 
@@ -859,7 +864,7 @@ void KWGlassCell(UITableViewCell *cell) {
         _glassRadius = 20;
         self.backgroundColor = [UIColor clearColor];
         self.layer.cornerRadius = _glassRadius;
-        if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
         self.layer.borderWidth = 1.0;
         [self kw_apply];
     }
