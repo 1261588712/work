@@ -66,3 +66,28 @@ typedef NS_ENUM(NSInteger, KWTickState) {
 
 /// 读取 cell 复用前请用一次性 cell：本项目的表格都没有用 reuseIdentifier，直接新建即可
 UIViewController *KWTopMostVC(void);
+
+#pragma mark - 玻璃拟态（悬浮）
+
+/// 页面整体：柔和渐变壁纸 + 透明导航栏（在 viewDidLoad 调用一次即可；表格页会顺带清掉系统底色）
+void KWInstallGlass(UIViewController *vc);
+/// 透明表格（去掉系统底色与分割线，配合 KWGlassCell 使用）
+void KWGlassTable(UITableView *tv);
+/// 悬浮玻璃卡片底（在 tableView:willDisplayCell: 里调用）
+void KWGlassCell(UITableViewCell *cell);
+
+/// 独立壁纸视图（铺满父视图，尺寸/深浅色变化自动重绘）
+UIView *KWGlassBackdrop(CGRect frame);
+
+/// 半透明玻璃容器（圆角 + 细描边 + 可选投影），深浅色自动适配
+@interface KWGlassBox : UIView
+@property (nonatomic, assign) CGFloat glassRadius;   // 默认 20
+@property (nonatomic, assign) BOOL    strongGlass;   // YES = 更实一些的填充
+@property (nonatomic, assign) BOOL    glassShadow;   // YES = 带柔和投影
+@end
+
+/// 分区标题 / 分区说明（悬浮风格，直接用于 heightForHeader / viewForHeader / heightForFooter / viewForFooter）
+CGFloat KWGlassHeaderHeight(NSString *text, CGFloat width);
+CGFloat KWGlassFooterHeight(NSString *text, CGFloat width);
+UIView *KWGlassSectionHeader(NSString *text, CGFloat width);
+UIView *KWGlassSectionFooter(NSString *text, CGFloat width);

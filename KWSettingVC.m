@@ -61,20 +61,26 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
 
 @implementation KWTextVC {
     UITextView *_tv;
+    KWGlassBox *_card;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.titleText;
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
 
-    _tv = [[UITextView alloc] initWithFrame:self.view.bounds];
-    _tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _card = [[KWGlassBox alloc] init];
+    _card.glassRadius = 24;
+    _card.strongGlass = NO;
+    _card.glassShadow = YES;
+    [self.view addSubview:_card];
+
+    _tv = [[UITextView alloc] init];
     _tv.editable = NO;
     _tv.selectable = YES;
     _tv.alwaysBounceVertical = YES;
-    _tv.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    _tv.textContainerInset = UIEdgeInsetsMake(16, 16, 40, 16);
+    _tv.backgroundColor = [UIColor clearColor];
+    _tv.textContainerInset = UIEdgeInsetsMake(12, 10, 30, 10);
     _tv.attributedText = [self styledBody];
     [self.view addSubview:_tv];
 
@@ -82,6 +88,16 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
                                                              style:UIBarButtonItemStylePlain
                                                             target:self action:@selector(copyAll:)];
     self.navigationItem.rightBarButtonItem = copy;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets sa = self.view.safeAreaInsets;
+    CGRect b = self.view.bounds;
+    CGFloat top = sa.top + 8;
+    CGFloat bottom = b.size.height - sa.bottom - 12;
+    _card.frame = CGRectMake(12, top, b.size.width - 24, MAX(80, bottom - top));
+    _tv.frame = CGRectInset(_card.frame, 4, 4);
 }
 
 - (NSAttributedString *)styledBody {
@@ -152,7 +168,8 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"诊断与日志";
-    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
+    KWGlassTable(self.tableView);
     self.tableView.tableFooterView = [[UIView alloc] init];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 56;
@@ -257,17 +274,37 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
     return UITableViewAutomaticDimension;
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+- (NSString *)kw_headerTextForSection:(NSInteger)s {
     if (s == 0) return @"运行状态";
     if (s == 1) return [NSString stringWithFormat:@"最近消息（%lu 条 · 新的在上）",
                         (unsigned long)_events.count];
     return [NSString stringWithFormat:@"系统（%lu 条）", (unsigned long)_sys.count];
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+- (NSString *)kw_footerTextForSection:(NSInteger)s {
     if (s == 0) return @"红字 = 会影响回复的问题，橙字 = 需要注意。点最后一行看每条规则的详细自检。";
     if (s == 1) return @"一行一条消息：谁、在哪个群/私聊、说了什么、最后回没回。点进去看完整判定过程。";
-    return nil;
+    return @"";
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    return KWGlassHeaderHeight([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    return KWGlassSectionHeader([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    return KWGlassFooterHeight([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    return KWGlassSectionFooter([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    KWGlassCell(cell);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -338,29 +375,37 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
 
 @implementation KWTextEditorVC {
     UILabel    *_hintLbl;
+    KWGlassBox *_card;
     UITextView *_tv;
     BOOL        _reported;
+    CGFloat     _kbHeight;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.fieldTitle;
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
 
     _hintLbl = [[UILabel alloc] init];
     _hintLbl.font = [UIFont systemFontOfSize:13];
     _hintLbl.textColor = [UIColor secondaryLabelColor];
     _hintLbl.numberOfLines = 0;
+    _hintLbl.backgroundColor = [UIColor clearColor];
     _hintLbl.text = self.hint;
     _hintLbl.hidden = (self.hint.length == 0);
     [self.view addSubview:_hintLbl];
 
+    _card = [[KWGlassBox alloc] init];
+    _card.glassRadius = 22;
+    _card.strongGlass = YES;
+    _card.glassShadow = YES;
+    [self.view addSubview:_card];
+
     _tv = [[UITextView alloc] init];
-    _tv.backgroundColor = [UIColor systemBackgroundColor];
-    _tv.layer.cornerRadius = 12;
+    _tv.backgroundColor = [UIColor clearColor];
     _tv.font = [UIFont systemFontOfSize:16];
     _tv.textColor = [UIColor labelColor];
-    _tv.textContainerInset = UIEdgeInsetsMake(12, 10, 12, 10);
+    _tv.textContainerInset = UIEdgeInsetsMake(12, 8, 12, 8);
     _tv.text = self.initialText ?: @"";
     _tv.autocorrectionType = UITextAutocorrectionTypeNo;
     _tv.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -373,19 +418,38 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
         [[UIBarButtonItem alloc] initWithTitle:@"完成"
                                          style:UIBarButtonItemStyleDone
                                         target:self action:@selector(doneTapped)];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(kbChanged:)
+                                                 name:UIKeyboardWillChangeFrameNotification
+                                               object:nil];
+}
+
+- (void)kbChanged:(NSNotification *)note {
+    CGRect kf = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect local = [self.view convertRect:kf fromView:nil];
+    _kbHeight = MAX(0.0, self.view.bounds.size.height - local.origin.y);
+    [self.view setNeedsLayout];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    UIEdgeInsets sa = self.view.safeAreaInsets;
     CGFloat W = self.view.bounds.size.width, H = self.view.bounds.size.height;
-    CGFloat top = 14;
+    CGFloat top = sa.top + 12;
     if (!_hintLbl.hidden) {
-        CGSize hs = [_hintLbl sizeThatFits:CGSizeMake(W - 32, 1000)];
-        _hintLbl.frame = CGRectMake(16, top, W - 32, ceil(hs.height));
+        CGSize hs = [_hintLbl sizeThatFits:CGSizeMake(W - 40, 1000)];
+        _hintLbl.frame = CGRectMake(20, top, W - 40, ceil(hs.height));
         top += ceil(hs.height) + 10;
     }
-    CGFloat bottom = H - 16;
-    _tv.frame = CGRectMake(16, top, W - 32, MAX(120, bottom - top));
+    CGFloat bottom = MIN(H - sa.bottom - 12, H - _kbHeight - 12);
+    CGRect card = CGRectMake(12, top, W - 24, MAX(120, bottom - top));
+    _card.frame = card;
+    _tv.frame = CGRectInset(card, 4, 4);
 }
 
 - (void)doneTapped {
@@ -447,7 +511,8 @@ static NSString *KWTitleForKey(NSString *key) {
 @end
 
 @implementation KWUserListVC {
-    UIView *_emptyView;
+    UIView     *_emptyView;
+    KWGlassBox *_emptyCard;
 }
 
 - (NSArray<NSString *> *)ids   { return KWIdsFor(self.rule, self.fieldKey); }
@@ -456,7 +521,8 @@ static NSString *KWTitleForKey(NSString *key) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = KWTitleForKey(self.fieldKey);
-    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
+    KWGlassTable(self.tableView);
     self.tableView.tableFooterView = [[UIView alloc] init];
     self.tableView.rowHeight = [KWAvatarCell height];
     [self buildEmptyView];
@@ -469,14 +535,24 @@ static NSString *KWTitleForKey(NSString *key) {
 }
 
 - (void)buildEmptyView {
-    _emptyView = [[UIView alloc] init];
+    // 容器同时承担壁纸与空态卡片：容器常驻，只切换里面的玻璃卡片
+    UIView *container = [[UIView alloc] init];
+    [container addSubview:KWGlassBackdrop(container.bounds)];
+
+    KWGlassBox *card = [[KWGlassBox alloc] init];
+    card.glassRadius = 26;
+    card.strongGlass = YES;
+    card.glassShadow = YES;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    [container addSubview:card];
+    _emptyCard = card;
 
     UIImageView *iv = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"person.2.fill"]];
     iv.tintColor = [UIColor tertiaryLabelColor];
     iv.contentMode = UIViewContentModeScaleAspectFit;
     iv.translatesAutoresizingMaskIntoConstraints = NO;
-    [iv.widthAnchor constraintEqualToConstant:52].active = YES;
-    [iv.heightAnchor constraintEqualToConstant:52].active = YES;
+    [iv.widthAnchor constraintEqualToConstant:48].active = YES;
+    [iv.heightAnchor constraintEqualToConstant:48].active = YES;
 
     UILabel *t = [[UILabel alloc] init];
     t.text = @"还没有选择对象";
@@ -490,26 +566,35 @@ static NSString *KWTitleForKey(NSString *key) {
     s.textColor = [UIColor secondaryLabelColor];
     s.numberOfLines = 0;
     s.textAlignment = NSTextAlignmentCenter;
+    s.translatesAutoresizingMaskIntoConstraints = NO;
+    [s.widthAnchor constraintEqualToConstant:228].active = YES;
 
     UIStackView *sv = [[UIStackView alloc] initWithArrangedSubviews:@[iv, t, s]];
     sv.axis = UILayoutConstraintAxisVertical;
     sv.alignment = UIStackViewAlignmentCenter;
     sv.spacing = 10;
     sv.translatesAutoresizingMaskIntoConstraints = NO;
-    [_emptyView addSubview:sv];
+    [card addSubview:sv];
 
     [NSLayoutConstraint activateConstraints:@[
-        [sv.centerXAnchor constraintEqualToAnchor:_emptyView.centerXAnchor],
-        [sv.centerYAnchor constraintEqualToAnchor:_emptyView.centerYAnchor constant:-20],
-        [sv.leadingAnchor constraintGreaterThanOrEqualToAnchor:_emptyView.leadingAnchor constant:24],
-        [sv.trailingAnchor constraintLessThanOrEqualToAnchor:_emptyView.trailingAnchor constant:-24],
+        [card.centerXAnchor constraintEqualToAnchor:container.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:container.centerYAnchor constant:-14],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:container.leadingAnchor constant:28],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:container.trailingAnchor constant:-28],
+        [sv.topAnchor constraintEqualToAnchor:card.topAnchor constant:24],
+        [sv.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-24],
+        [sv.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:24],
+        [sv.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-24],
     ]];
-    self.tableView.backgroundView = _emptyView;
+
+    _emptyView = container;
+    self.tableView.backgroundView = container;
 }
 
 - (void)refreshAll {
     BOOL empty = (self.ids.count == 0);
-    _emptyView.hidden = !empty;
+    _emptyView.hidden = NO;
+    _emptyCard.hidden = !empty;
     [self.tableView reloadData];
     [self setupMenu];
 }
@@ -557,14 +642,34 @@ static NSString *KWTitleForKey(NSString *key) {
     return (NSInteger)self.ids.count;
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
-    if (!self.ids.count) return nil;
+- (NSString *)kw_headerTextForSection:(NSInteger)s {
+    if (!self.ids.count) return @"";
     return [NSString stringWithFormat:@"已选 %lu 个", (unsigned long)self.ids.count];
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (!self.ids.count) return nil;
+- (NSString *)kw_footerTextForSection:(NSInteger)s {
+    if (!self.ids.count) return @"";
     return @"左滑一行可删除。「＋」里可以：搜索添加（多个词、多选、全选本组）、从微信会话列表选、手动输入。";
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    return KWGlassHeaderHeight([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    return KWGlassSectionHeader([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    return KWGlassFooterHeight([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    return KWGlassSectionFooter([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    KWGlassCell(cell);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -774,7 +879,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = self.isNew ? @"新建规则" : @"编辑规则";
-    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
+    KWGlassTable(self.tableView);
     self.tableView.tableFooterView = [[UIView alloc] init];
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"保存"
@@ -913,17 +1019,37 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     return (NSInteger)_sections[s].count;
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+- (NSString *)kw_headerTextForSection:(NSInteger)s {
     NSArray *t = @[@"基本信息", @"回复行为", @"生效范围", @"群管理员", @"时间"];
-    return (s < (NSInteger)t.count) ? t[s] : nil;
+    return (s < (NSInteger)t.count) ? t[s] : @"";
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+- (NSString *)kw_footerTextForSection:(NSInteger)s {
     if (s == 0) return @"关键词多个用 | 分隔；匹配模式决定怎么比对（任意关键词 = 收到文本就回）。";
     if (s == 1) return @"回复内容支持变量：[时间][年][月][日][时][分][秒][星期][网名][备注][关键词][原文]";
     if (s == 2) return @"指定对象 / 排除对象都可以加多个，点进去用列表管理：右上角 ＋ 有搜索添加（可搜多个词、多选、全选本组）、从微信会话列表选、手动输入。\n写人 = 对他/她的私聊和他的群消息生效；写群（@chatroom 结尾）= 只对那个群生效。";
     if (s == 3) return @"作用范围选“指定的人/群”，把群加进“指定对象”，身份选“群主 + 管理员”，这些群就只回群主和管理员。\n身份取自群资料；读不到群资料时会跳过该群，这时在“补充管理员”里手动加人即可。";
-    return nil;
+    return @"";
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    return KWGlassHeaderHeight([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    return KWGlassSectionHeader([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    return KWGlassFooterHeight([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    return KWGlassSectionFooter([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    KWGlassCell(cell);
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1125,7 +1251,8 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"关键词回复";
-    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    KWInstallGlass(self);
+    KWGlassTable(self.tableView);
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"]
                                          style:UIBarButtonItemStylePlain
@@ -1170,13 +1297,33 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     return _rules.count ? (NSInteger)_rules.count : 1;
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
+- (NSString *)kw_headerTextForSection:(NSInteger)s {
     return s == 0 ? @"全局" : @"规则";
 }
 
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+- (NSString *)kw_footerTextForSection:(NSInteger)s {
     if (s == 0) return @"规则默认只回 5 分钟内的消息，并且自己发消息也会触发（方便测试）。";
     return @"点一条规则进编辑；左滑删除；开关单独控制每条规则。发消息后进「诊断与日志」看谁发了什么、为什么回/没回。";
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForHeaderInSection:(NSInteger)s {
+    return KWGlassHeaderHeight([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
+    return KWGlassSectionHeader([self kw_headerTextForSection:s], tv.bounds.size.width);
+}
+
+- (CGFloat)tableView:(UITableView *)tv heightForFooterInSection:(NSInteger)s {
+    return KWGlassFooterHeight([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (UIView *)tableView:(UITableView *)tv viewForFooterInSection:(NSInteger)s {
+    return KWGlassSectionFooter([self kw_footerTextForSection:s], tv.bounds.size.width);
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    KWGlassCell(cell);
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {

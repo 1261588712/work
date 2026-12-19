@@ -39,6 +39,7 @@
     UIButton      *_addBtn;
     UIBarButtonItem *_selAllItem;
     UIStackView   *_emptyStack;
+    KWGlassBox    *_emptyCard;
     NSMutableArray<UIButton *> *_groupBtns;
     CGFloat        _kbHeight;
 }
@@ -48,7 +49,7 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"搜索添加";
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    KWInstallGlass(self);
     self.extendedLayoutIncludesOpaqueBars = NO;
 
     _selected = [NSMutableSet set];
@@ -92,37 +93,42 @@
     [super viewDidLayoutSubviews];
 
     CGRect b = self.view.bounds;
+    UIEdgeInsets sa = self.view.safeAreaInsets;
     CGFloat W = b.size.width, H = b.size.height;
-    CGFloat safeBottom = self.view.safeAreaInsets.bottom;
+    CGFloat topInset = sa.top;          // 导航栏 + 状态栏：搜索框必须让开
+    CGFloat safeBottom = sa.bottom;
 
-    CGFloat headerH = 92;
-    _header.frame = CGRectMake(0, 0, W, headerH);
+    CGFloat headerH = 100;
+    _header.frame = CGRectMake(0, topInset, W, headerH);
 
-    CGFloat boxH = 38;
-    _searchBox.frame = CGRectMake(16, 10, W - 32, boxH);
-    _magnifier.frame = CGRectMake(10, (boxH - 16) / 2.0, 16, 16);
-    _field.frame = CGRectMake(32, 0, W - 32 - 32 - 24, boxH);
-    _countLbl.frame = CGRectMake(18, 54, W - 36, 18);
+    CGFloat boxH = 44;
+    _searchBox.frame = CGRectMake(14, 6, W - 28, boxH);
+    _magnifier.frame = CGRectMake(14, (boxH - 17) / 2.0, 17, 17);
+    _field.frame = CGRectMake(40, 0, W - 28 - 40 - 30, boxH);
+    _countLbl.frame = CGRectMake(22, 56, W - 44, 18);
 
-    CGFloat barH = 56 + safeBottom;
+    CGFloat barH = 54 + safeBottom;
     CGFloat barY = H - barH - _kbHeight;
     _bottomBar.frame = CGRectMake(0, barY, W, barH);
     CGFloat tableBottom = _bottomBar.hidden ? H : barY;
-    _table.frame = CGRectMake(0, headerH, W, MAX(0, tableBottom - headerH));
+    CGFloat tableY = topInset + headerH;
+    _table.frame = CGRectMake(0, tableY, W, MAX(0, tableBottom - tableY));
 
-    _selLbl.frame = CGRectMake(18, 0, W - 18 - 118 - 52, 56);
-    _addBtn.frame = CGRectMake(W - 16 - 108, (56 - 38) / 2.0, 108, 38);
+    _selLbl.frame = CGRectMake(22, 0, W - 22 - 118 - 52, 54);
+    _addBtn.frame = CGRectMake(W - 16 - 108, (54 - 38) / 2.0, 108, 38);
 }
 
 #pragma mark - 搭界面
 
 - (void)buildHeader {
     _header = [[UIView alloc] init];
-    _header.backgroundColor = [UIColor systemBackgroundColor];
+    _header.backgroundColor = [UIColor clearColor];
 
-    _searchBox = [[UIView alloc] init];
-    _searchBox.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    _searchBox.layer.cornerRadius = 10;
+    KWGlassBox *box = [[KWGlassBox alloc] init];
+    box.glassRadius = 22;
+    box.strongGlass = YES;
+    box.glassShadow = YES;
+    _searchBox = box;
     [_header addSubview:_searchBox];
 
     _magnifier = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
@@ -156,21 +162,27 @@
 }
 
 - (void)buildTable {
-    _table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
+    _table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     _table.dataSource = self;
     _table.delegate = self;
     _table.rowHeight = [KWAvatarCell height];
-    _table.separatorInset = UIEdgeInsetsMake(0, 68, 0, 0);
-    _table.backgroundColor = [UIColor systemBackgroundColor];
     _table.tableFooterView = [[UIView alloc] init];
     _table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    KWGlassTable(_table);
     [self.view addSubview:_table];
 }
 
 - (void)buildBottomBar {
     _bottomBar = [[UIView alloc] init];
-    _bottomBar.backgroundColor = [UIColor systemBackgroundColor];
+    _bottomBar.backgroundColor = [UIColor clearColor];
     [self.view addSubview:_bottomBar];
+
+    UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:
+                                [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    blur.frame = _bottomBar.bounds;
+    blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    blur.userInteractionEnabled = NO;
+    [_bottomBar addSubview:blur];
 
     UIView *line = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 400, 1.0 / UIScreen.mainScreen.scale)];
     line.backgroundColor = [UIColor separatorColor];
@@ -178,7 +190,7 @@
     [_bottomBar addSubview:line];
 
     _selLbl = [[UILabel alloc] init];
-    _selLbl.font = [UIFont systemFontOfSize:14];
+    _selLbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     _selLbl.textColor = [UIColor secondaryLabelColor];
     _selLbl.text = @"已选 0 个";
     [_bottomBar addSubview:_selLbl];
@@ -189,7 +201,11 @@
     [_addBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [_addBtn setTitleColor:[[UIColor whiteColor] colorWithAlphaComponent:0.85] forState:UIControlStateDisabled];
     _addBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    _addBtn.layer.cornerRadius = 10;
+    _addBtn.layer.cornerRadius = 19;
+    _addBtn.layer.shadowColor = [UIColor blackColor].CGColor;
+    _addBtn.layer.shadowOpacity = 0.16;
+    _addBtn.layer.shadowRadius = 8;
+    _addBtn.layer.shadowOffset = CGSizeMake(0, 4);
     _addBtn.enabled = NO;
     _addBtn.alpha = 0.35;
     [_addBtn addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
@@ -197,13 +213,23 @@
 }
 
 - (void)buildEmptyState {
+    KWGlassBox *card = [[KWGlassBox alloc] init];
+    card.glassRadius = 26;
+    card.strongGlass = YES;
+    card.glassShadow = YES;
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.hidden = YES;
+    _emptyCard = card;
+    [self.view addSubview:card];
+
     UIImageView *icon = [[UIImageView alloc] initWithImage:
                           [UIImage systemImageNamed:@"person.crop.circle.badge.questionmark"]
                                         ?: [UIImage systemImageNamed:@"person.2.fill"]];
     icon.tintColor = [UIColor tertiaryLabelColor];
     icon.contentMode = UIViewContentModeScaleAspectFit;
-    [icon.widthAnchor constraintEqualToConstant:52].active = YES;
-    [icon.heightAnchor constraintEqualToConstant:52].active = YES;
+    icon.translatesAutoresizingMaskIntoConstraints = NO;
+    [icon.widthAnchor constraintEqualToConstant:48].active = YES;
+    [icon.heightAnchor constraintEqualToConstant:48].active = YES;
 
     UILabel *title = [[UILabel alloc] init];
     title.text = @"读不到联系人列表";
@@ -216,6 +242,8 @@
     sub.textColor = [UIColor secondaryLabelColor];
     sub.numberOfLines = 0;
     sub.textAlignment = NSTextAlignmentCenter;
+    sub.translatesAutoresizingMaskIntoConstraints = NO;
+    [sub.widthAnchor constraintEqualToConstant:232].active = YES;
     NSString *sum = [KWContactSource sourceSummary];
     sub.text = [NSString stringWithFormat:@"这个微信版本没有返回联系人或会话列表。\n%@\n可以先用下面的方式添加。", sum.length ? sum : @""];
 
@@ -224,19 +252,19 @@
     [native setTitle:@"用微信原生会话选择器" forState:UIControlStateNormal];
     [native setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     native.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
-    native.layer.cornerRadius = 10;
+    native.layer.cornerRadius = 19;
     [native addTarget:self action:@selector(nativePick) forControlEvents:UIControlEventTouchUpInside];
-    [native.widthAnchor constraintEqualToConstant:236].active = YES;
+    [native.widthAnchor constraintEqualToConstant:232].active = YES;
     [native.heightAnchor constraintEqualToConstant:40].active = YES;
 
     UIButton *manual = [UIButton buttonWithType:UIButtonTypeSystem];
-    manual.backgroundColor = [KWColorAccent() colorWithAlphaComponent:0.12];
+    manual.backgroundColor = [KWColorAccent() colorWithAlphaComponent:0.14];
     [manual setTitle:@"手动输入 wxid / 群 id" forState:UIControlStateNormal];
     [manual setTitleColor:KWColorAccent() forState:UIControlStateNormal];
     manual.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
-    manual.layer.cornerRadius = 10;
+    manual.layer.cornerRadius = 19;
     [manual addTarget:self action:@selector(manualInput) forControlEvents:UIControlEventTouchUpInside];
-    [manual.widthAnchor constraintEqualToConstant:236].active = YES;
+    [manual.widthAnchor constraintEqualToConstant:232].active = YES;
     [manual.heightAnchor constraintEqualToConstant:40].active = YES;
 
     _emptyStack = [[UIStackView alloc] initWithArrangedSubviews:@[icon, title, sub, native, manual]];
@@ -244,16 +272,19 @@
     _emptyStack.alignment = UIStackViewAlignmentCenter;
     _emptyStack.spacing = 10;
     [_emptyStack setCustomSpacing:4 afterView:icon];
-    [_emptyStack setCustomSpacing:18 afterView:sub];
+    [_emptyStack setCustomSpacing:16 afterView:sub];
     _emptyStack.translatesAutoresizingMaskIntoConstraints = NO;
-    _emptyStack.hidden = YES;
-    [self.view addSubview:_emptyStack];
+    [card addSubview:_emptyStack];
 
     [NSLayoutConstraint activateConstraints:@[
-        [_emptyStack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-        [_emptyStack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:10],
-        [_emptyStack.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:32],
-        [_emptyStack.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-32],
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.centerYAnchor constant:-10],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:26],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-26],
+        [_emptyStack.topAnchor constraintEqualToAnchor:card.topAnchor constant:22],
+        [_emptyStack.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-22],
+        [_emptyStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:22],
+        [_emptyStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-22],
     ]];
 }
 
@@ -277,7 +308,7 @@
         _sectionTitles = @[];
         _table.hidden = YES;
         _bottomBar.hidden = YES;
-        _emptyStack.hidden = NO;
+        _emptyCard.hidden = NO;
         _selAllItem.enabled = NO;
         [_table reloadData];
         [self updateUI];
@@ -285,7 +316,7 @@
         return;
     }
 
-    _emptyStack.hidden = YES;
+    _emptyCard.hidden = YES;
     _table.hidden = NO;
     _bottomBar.hidden = NO;
 
@@ -570,10 +601,10 @@
 
 - (UIView *)tableView:(UITableView *)tv viewForHeaderInSection:(NSInteger)s {
     UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 36)];
-    v.backgroundColor = [UIColor systemBackgroundColor];
+    v.backgroundColor = [UIColor clearColor];
 
-    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, tv.bounds.size.width - 120, 18)];
-    l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(24, 10, tv.bounds.size.width - 136, 20)];
+    l.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
     l.textColor = [UIColor secondaryLabelColor];
     l.text = (s >= 0 && s < (NSInteger)_sectionTitles.count) ? _sectionTitles[s] : @"";
     l.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -591,7 +622,7 @@
             b.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
             [b setTitleColor:KWColorAccent() forState:UIControlStateNormal];
             [b setTitle:@"全选本组" forState:UIControlStateNormal];
-            b.frame = CGRectMake(tv.bounds.size.width - 16 - 96, 6, 96, 24);
+            b.frame = CGRectMake(tv.bounds.size.width - 24 - 96, 7, 96, 26);
             b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
             b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
             [b addTarget:self action:@selector(groupSelectTapped:) forControlEvents:UIControlEventTouchUpInside];
@@ -627,6 +658,10 @@
     cell.subtitleText = [NSString stringWithFormat:@"%@ · %@", it.wxid, it.isGroup ? @"群聊" : @"联系人"];
     [self configureTickForCell:cell item:it];
     return cell;
+}
+
+- (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
+    KWGlassCell(cell);
 }
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
