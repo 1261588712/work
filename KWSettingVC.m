@@ -12,6 +12,7 @@
 #import "KWDiag.h"
 #import "KWUI.h"
 #import "KWPicker.h"
+#import "KWKeepAlive.h"
 
 #pragma mark - 小工具
 
@@ -1334,7 +1335,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 4;
+    if (s == 0) return 5;
     return _rules.count ? (NSInteger)_rules.count : 1;
 }
 
@@ -1369,8 +1370,9 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.section == 0) {
-        if (ip.row == 1) return [KWValueCell heightWithSubtitle:YES];   // 带副标题
-        if (ip.row == 3) return [KWValueCell heightWithSubtitle:YES];   // 诊断与日志（带副标题）
+        if (ip.row == 1) return [KWValueCell heightWithSubtitle:YES];   // 忽略消息时间限制（带副标题）
+        if (ip.row == 2) return [KWValueCell heightWithSubtitle:YES];   // 后台常驻（带副标题）
+        if (ip.row == 4) return [KWValueCell heightWithSubtitle:YES];   // 诊断与日志（带副标题）
         return [KWValueCell heightWithSubtitle:NO];
     }
     if (_rules.count && ip.row < (NSInteger)_rules.count) {
@@ -1397,6 +1399,12 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
             cell.subtitleText = @"关时只回 5 分钟内收到的消息";
             [cell attachSwitch:KWMakeSwitch([KWStore shared].timeoutEnable, self, @selector(toggleTimeout:), 1)];
         } else if (ip.row == 2) {
+            cell.iconSymbol = @"infinity";
+            cell.iconColor = [UIColor systemTealColor];
+            cell.titleText = @"后台常驻";
+            cell.subtitleText = @"退到后台也继续监听并回复（耗电略增）";
+            [cell attachSwitch:KWMakeSwitch([KWStore shared].keepAlive, self, @selector(toggleKeepAlive:), 2)];
+        } else if (ip.row == 3) {
             cell.iconSymbol = @"arrow.triangle.branch";
             cell.iconColor = [UIColor systemIndigoColor];
             cell.titleText = @"规则命中模式";
@@ -1436,6 +1444,11 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 - (void)toggleGlobal:(UISwitch *)sw  { [KWStore shared].globalEnable  = sw.on; }
 - (void)toggleTimeout:(UISwitch *)sw { [KWStore shared].timeoutEnable = sw.on; }
 
+- (void)toggleKeepAlive:(UISwitch *)sw {
+    [KWStore shared].keepAlive = sw.on;
+    KWKeepAliveSetEnabled(sw.on);
+}
+
 - (void)toggleRule:(UISwitch *)sw {
     if (sw.tag < 0 || sw.tag >= (NSInteger)_rules.count) return;
     KWRule *r = _rules[sw.tag];
@@ -1449,12 +1462,12 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
     [tv deselectRowAtIndexPath:ip animated:YES];
 
     if (ip.section == 0) {
-        if (ip.row == 3) {
+        if (ip.row == 4) {
             KWLogVC *vc = [[KWLogVC alloc] initWithStyle:UITableViewStyleInsetGrouped];
             [self kw_push:vc];
             return;
         }
-        if (ip.row == 2) {
+        if (ip.row == 3) {
             BOOL cur = [KWStore shared].hitAll;
             UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"规则命中模式"
                                                                         message:@"一条消息同时命中多条规则时"

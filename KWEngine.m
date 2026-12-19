@@ -12,6 +12,7 @@
 #import "KWStore.h"
 #import "KWDiag.h"
 #import "KWContactSource.h"
+#import "KWKeepAlive.h"
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 
@@ -535,7 +536,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (void)bootstrap {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        KWDiagLog(@"加载完成 · 版本 2.1.6 · domain=com.yg.kwreply");
+        KWDiagLog(@"加载完成 · 版本 2.2.0 · domain=com.yg.kwreply");
         [[KWStore shared] reload];
         KWDiagLog(@"规则 %lu 条 · 总开关=%@",
                   (unsigned long)[[KWStore shared] rules].count,
@@ -972,6 +973,9 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
     [out addObject:@{@"title": @"时间限制",
                      @"value": st.timeoutEnable ? @"不限时长" : @"只回 5 分钟内的消息",
                      @"level": @0}];
+    [out addObject:@{@"title": @"后台常驻",
+                     @"value": KWKeepAliveStateText(),
+                     @"level": @0}];
     [out addObject:@{@"title": @"命中模式",
                      @"value": st.hitAll ? @"全部命中都回" : @"只回第一条",
                      @"level": @0}];
@@ -992,7 +996,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      2.1.6\n"];
+    [s appendFormat:@"版本      2.2.0\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
     [s appendFormat:@"联系人源  %@\n", [KWContactSource sourceSummary]];
 

@@ -13,6 +13,7 @@
 #import "KWStore.h"
 #import "KWSettingVC.h"
 #import "KWDiag.h"
+#import "KWKeepAlive.h"
 
 #pragma mark - hook: 消息入口
 
@@ -99,7 +100,7 @@ static void KWRegisterEntry(void) {
         inv.target = shared;
         inv.selector = reg;
         NSString *title = @"关键词回复";
-        NSString *ver   = @"2.1.6";
+        NSString *ver   = @"2.2.0";
         NSString *cls   = @"KWSettingVC";
         void *p1 = (__bridge void *)title;
         void *p2 = (__bridge void *)ver;
@@ -127,6 +128,7 @@ __attribute__((constructor)) static void KWReplyInit(void) {
             }
             KWSetupHooks();
             KWRegisterEntry();
+            KWKeepAliveSetup();
         });
     });
 }

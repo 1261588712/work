@@ -275,6 +275,22 @@ static BOOL KWPrefsWrite(NSDictionary *snap) {
     [self flushOnly:YES];
 }
 
+- (BOOL)keepAlive {
+    id g = self.root[@"global"];
+    id v = [g isKindOfClass:[NSDictionary class]] ? g[@"keepAlive"] : nil;
+    // 2.2.0 新增：没设置过默认开
+    return v ? [v boolValue] : YES;
+}
+
+- (void)setKeepAlive:(BOOL)v {
+    [self.lock lock];
+    NSMutableDictionary *g = [self.root[@"global"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    g[@"keepAlive"] = @(v);
+    self.root[@"global"] = g;
+    [self.lock unlock];
+    [self flushOnly:YES];
+}
+
 - (BOOL)hitAll {
     return [self.root[@"global"][@"hitAll"] boolValue];
 }
