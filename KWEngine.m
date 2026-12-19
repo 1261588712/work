@@ -967,7 +967,7 @@ static BOOL KWJustReplied(NSString *key, BOOL mark) {
 + (NSString *)selfCheck {
     NSMutableString *s = [NSMutableString string];
 
-    [s appendFormat:@"版本      2.0.0\n"];
+    [s appendFormat:@"版本      2.1.0\n"];
     [s appendFormat:@"钩子      %@\n", KWDiagHookState()];
     [s appendFormat:@"联系人源  %@\n", [KWContactSource sourceSummary]];
 

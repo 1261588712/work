@@ -103,8 +103,8 @@ static void KWAlignAccessory(UITableViewCell *cell) {
     if (!av) return;
     CGRect cv = cell.contentView.frame;
     CGRect b  = cell.bounds;
-    // 卡片右沿：与 KWGlassRowView 的收拢规则保持一致
-    CGFloat x1 = CGRectGetMaxX(cv) < b.size.width - 2.0 ? CGRectGetMaxX(cv) : b.size.width - 10.0;
+    // 卡片右沿：与 contentView 宽度一致（分段卡片占满 contentView）
+    CGFloat x1 = CGRectGetMaxX(cv) < b.size.width - 2.0 ? CGRectGetMaxX(cv) : b.size.width - 16.0;
     CGRect f = av.frame;
     if (f.size.width < 1.0) return;
     f.origin.x = x1 - 14.0 - f.size.width;
@@ -803,14 +803,17 @@ void KWGlassTable(UITableView *tv) {
     }
 }
 
-#pragma mark 悬浮行卡片（背景视图，自动对齐 cell 内容区）
+#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，组内细线分隔）
 
-@interface KWGlassRowView : UIView
-@property (nonatomic, assign) BOOL selectedStyle;
+static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
+
+@interface KWGlassGroupView : UIView
+@property (nonatomic, copy) NSArray<NSNumber *> *separatorOffsets;   // 组内分割线位置（相对卡片顶部）
 @end
 
-@implementation KWGlassRowView {
+@implementation KWGlassGroupView {
     UIView *_card;
+    NSMutableArray<CALayer *> *_lines;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -818,91 +821,207 @@ void KWGlassTable(UITableView *tv) {
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
+        self.clipsToBounds = NO;
 
-        _card = [[UIView alloc] initWithFrame:CGRectZero];
+        _card = [[UIView alloc] initWithFrame:self.bounds];
+        _card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         _card.userInteractionEnabled = NO;
+        _card.layer.cornerRadius = 15.0;
+        _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.borderWidth = 0.8;
         _card.layer.masksToBounds = NO;
-        _card.layer.cornerCurve = kCACornerCurveContinuous;
         _card.layer.shadowColor = [UIColor blackColor].CGColor;
         _card.layer.shadowRadius = 8;
         _card.layer.shadowOffset = CGSizeMake(0, 2);
         [self addSubview:_card];
+
+        _lines = [NSMutableArray array];
         [self kw_applyColors];
     }
     return self;
 }
 
-- (void)setSelectedStyle:(BOOL)v {
-    _selectedStyle = v;
-    [self kw_applyColors];
+- (void)setSeparatorOffsets:(NSArray<NSNumber *> *)a {
+    _separatorOffsets = [a copy];
+    [self setNeedsLayout];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
     [self kw_applyColors];
+    [self setNeedsLayout];
 }
 
 - (void)kw_applyColors {
     UITraitCollection *tc = self.traitCollection;
     BOOL dark = KWGlassDark(tc);
-    if (self.selectedStyle) {
-        UIColor *a = KWColorAccent();
-        _card.layer.backgroundColor = [a colorWithAlphaComponent:(dark ? 0.24 : 0.13)].CGColor;
-        _card.layer.borderColor = [a colorWithAlphaComponent:(dark ? 0.45 : 0.35)].CGColor;
-        _card.layer.shadowOpacity = 0;
-        return;
-    }
     _card.layer.backgroundColor = KWGlassFill(tc, NO).CGColor;
     _card.layer.borderColor = KWGlassStroke(tc).CGColor;
     _card.layer.shadowOpacity = dark ? 0.28 : 0.06;
+    UIColor *sep = dark ? [UIColor colorWithWhite:1.0 alpha:0.14] : [UIColor colorWithWhite:0.24 alpha:0.16];
+    for (CALayer *l in _lines) l.backgroundColor = sep.CGColor;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    UIView *host = self.superview;
-    CGRect selfF = self.frame;
+    _card.frame = self.bounds;
+    CGFloat rad = 15.0;
+    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:rad].CGPath;
 
-    CGRect target = selfF;    // host 坐标系下的卡片区域
-    if (host && selfF.size.width > host.bounds.size.width - 2.0) {
-        // 背景视图占满整个 cell：按内容区收拢
-        if ([host isKindOfClass:[UITableViewCell class]]) {
-            CGRect cv = ((UITableViewCell *)host).contentView.frame;
-            CGFloat x0 = (cv.origin.x > 1.0) ? cv.origin.x : 10.0;
-            CGFloat x1 = (CGRectGetMaxX(cv) < host.bounds.size.width - 2.0) ? CGRectGetMaxX(cv) : host.bounds.size.width - 10.0;
-            target = CGRectMake(x0, selfF.origin.y, MAX(0.0, x1 - x0), selfF.size.height);
-        } else {
-            target = CGRectInset(selfF, 10.0, 0.0);
-        }
+    NSUInteger need = self.separatorOffsets.count;
+    while (_lines.count < need) {
+        CALayer *l = [CALayer layer];
+        l.zPosition = 2;
+        [self.layer addSublayer:l];
+        [_lines addObject:l];
     }
-
-    CGRect r = CGRectMake(target.origin.x - selfF.origin.x,
-                          target.origin.y - selfF.origin.y + 3.0,
-                          target.size.width,
-                          MAX(0.0, target.size.height - 6.0));
-    CGFloat radius = MIN(15.0, r.size.height / 2.0);
-    _card.layer.cornerRadius = radius;
-    _card.frame = r;
-    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:radius].CGPath;
+    while (_lines.count > need) {
+        CALayer *l = _lines.lastObject;
+        [l removeFromSuperlayer];
+        [_lines removeLastObject];
+    }
+    CGFloat scale = MAX(1.0, UIScreen.mainScreen.scale);
+    CGFloat hair = 1.0 / scale;
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    for (NSUInteger i = 0; i < need; i++) {
+        CGFloat y = [self.separatorOffsets[i] doubleValue];
+        if (y <= 1.0 || y >= H - 1.0) { _lines[i].hidden = YES; continue; }
+        _lines[i].hidden = NO;
+        _lines[i].frame = CGRectMake(56.0, floor(y) - hair / 2.0, MAX(1.0, W - 56.0), hair);
+    }
 }
 
 @end
 
-void KWGlassCell(UITableViewCell *cell) {
+@interface KWGlassSelView : UIView
+@property (nonatomic, assign) BOOL topRounded;
+@property (nonatomic, assign) BOOL bottomRounded;
+@end
+
+@implementation KWGlassSelView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.userInteractionEnabled = NO;
+        self.contentMode = UIViewContentModeRedraw;
+        self.layer.cornerRadius = 15.0;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+        [self kw_apply];
+    }
+    return self;
+}
+
+- (void)setTopRounded:(BOOL)v    { _topRounded = v;    [self kw_apply]; }
+- (void)setBottomRounded:(BOOL)v { _bottomRounded = v; [self kw_apply]; }
+
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self kw_apply];
+}
+
+- (void)kw_apply {
+    UITraitCollection *tc = self.traitCollection;
+    BOOL dark = KWGlassDark(tc);
+    UIColor *a = KWColorAccent();
+    self.backgroundColor = [a colorWithAlphaComponent:(dark ? 0.24 : 0.13)];
+    CACornerMask m = 0;
+    if (self.topRounded)    m |= (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    if (self.bottomRounded) m |= (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+    self.layer.maskedCorners = m;
+    self.layer.cornerRadius = (m == 0) ? 0.0 : 15.0;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    // selectedBackgroundView 默认可能被拉伸到 cell 外：固定成内容区大小
+    self.frame = self.superview.bounds;
+    [self kw_apply];
+}
+
+@end
+
+static NSMutableDictionary<NSNumber *, KWGlassGroupView *> *KWGlassGroupsOf(UITableView *tv) {
+    NSMutableDictionary *d = objc_getAssociatedObject(tv, kKWGlassGroupsKey);
+    if (!d) {
+        d = [NSMutableDictionary dictionary];
+        objc_setAssociatedObject(tv, kKWGlassGroupsKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return d;
+}
+
+void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     if (!cell) return;
     cell.backgroundConfiguration = nil;
     cell.backgroundColor = [UIColor clearColor];
     cell.contentView.backgroundColor = [UIColor clearColor];
+    cell.backgroundView = nil;
 
-    if (![cell.backgroundView isKindOfClass:[KWGlassRowView class]]) {
-        cell.backgroundView = [[KWGlassRowView alloc] init];
+    if (!tv || !ip) { cell.selectedBackgroundView = nil; return; }
+    NSInteger rows = [tv numberOfRowsInSection:ip.section];
+    if (rows <= 0) { cell.selectedBackgroundView = nil; return; }
+
+    NSMutableDictionary<NSNumber *, KWGlassGroupView *> *groups = KWGlassGroupsOf(tv);
+    NSNumber *key = @(ip.section);
+    KWGlassGroupView *g = groups[key];
+    if (!g) {
+        g = [[KWGlassGroupView alloc] initWithFrame:CGRectZero];
+        groups[key] = g;
+        [tv insertSubview:g atIndex:0];
     }
+    if (g.superview != tv) [tv insertSubview:g atIndex:0];
+    g.hidden = NO;
+
+    // 一张卡覆盖整段：首行到末行
+    CGRect r0 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:ip.section]];
+    CGRect r1 = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:rows - 1 inSection:ip.section]];
+    CGRect cv = [cell.contentView convertRect:cell.contentView.bounds toView:tv];
+    CGFloat x = cv.origin.x, w = cv.size.width;
+    if (w >= tv.bounds.size.width - 2.0 || w < 40.0) {      // contentView 铺满时退回 16pt 边距
+        x = 16.0;
+        w = MAX(1.0, tv.bounds.size.width - 32.0);
+    }
+    CGFloat top = r0.origin.y;
+    CGFloat bottom = CGRectGetMaxY(r1);
+    g.frame = CGRectMake(x, top, w, MAX(1.0, bottom - top));
+
+    NSMutableArray<NSNumber *> *offs = [NSMutableArray arrayWithCapacity:MAX(0, (int)rows - 1)];
+    for (NSInteger r = 1; r < rows; r++) {
+        CGRect rr = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:r inSection:ip.section]];
+        [offs addObject:@(rr.origin.y - top)];
+    }
+    g.separatorOffsets = offs;
+    [g setNeedsLayout];
+    [tv sendSubviewToBack:g];
+
+    // 其它段：保持高度同步；已不存在的段隐藏
+    for (NSNumber *k in groups.allKeys) {
+        if (k.integerValue == ip.section) continue;
+        KWGlassGroupView *gg = groups[k];
+        if (k.integerValue < 0 || k.integerValue >= (NSInteger)[tv numberOfSections]) { gg.hidden = YES; continue; }
+        NSInteger n = [tv numberOfRowsInSection:k.integerValue];
+        if (n <= 0) { gg.hidden = YES; continue; }
+        CGRect a = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:k.integerValue]];
+        CGRect b = [tv rectForRowAtIndexPath:[NSIndexPath indexPathForRow:n - 1 inSection:k.integerValue]];
+        CGRect f = gg.frame;
+        if (f.size.width < 1.0) { f.origin.x = a.origin.x; f.size.width = a.size.width; }
+        f.origin.y = a.origin.y;
+        f.size.height = MAX(1.0, CGRectGetMaxY(b) - a.origin.y);
+        gg.frame = f;
+        gg.hidden = NO;
+    }
+
+    // 选中高亮：圆角跟着行在组里的位置（首行圆上、末行圆下）
     if (cell.selectionStyle != UITableViewCellSelectionStyleNone) {
-        if (![cell.selectedBackgroundView isKindOfClass:[KWGlassRowView class]]) {
-            KWGlassRowView *sel = [[KWGlassRowView alloc] init];
-            sel.selectedStyle = YES;
+        KWGlassSelView *sel = (KWGlassSelView *)cell.selectedBackgroundView;
+        if (![sel isKindOfClass:[KWGlassSelView class]]) {
+            sel = [[KWGlassSelView alloc] init];
             cell.selectedBackgroundView = sel;
         }
+        sel.topRounded = (ip.row == 0);
+        sel.bottomRounded = (ip.row == rows - 1);
+        [sel kw_apply];
     } else {
         cell.selectedBackgroundView = nil;
     }

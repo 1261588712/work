@@ -313,7 +313,7 @@ static UITableViewCell *KWMakeLineCell(NSString *text, UIFont *font, UIColor *co
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
-    KWGlassCell(cell);
+    KWGlassCell(cell, tv, ip);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -706,7 +706,7 @@ static NSString *KWTitleForKey(NSString *key) {
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
-    KWGlassCell(cell);
+    KWGlassCell(cell, tv, ip);
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1086,7 +1086,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
-    KWGlassCell(cell);
+    KWGlassCell(cell, tv, ip);
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1360,7 +1360,7 @@ typedef NS_ENUM(NSInteger, KWFieldKind) {
 }
 
 - (void)tableView:(UITableView *)tv willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)ip {
-    KWGlassCell(cell);
+    KWGlassCell(cell, tv, ip);
 }
 
 - (CGFloat)tableView:(UITableView *)tv heightForRowAtIndexPath:(NSIndexPath *)ip {

@@ -78,8 +78,8 @@ CGFloat KWContentBottom(UIViewController *vc);
 void KWInstallGlass(UIViewController *vc);
 /// 透明表格（去掉系统底色与分割线，配合 KWGlassCell 使用）
 void KWGlassTable(UITableView *tv);
-/// 悬浮玻璃卡片底（在 tableView:willDisplayCell: 里调用）
-void KWGlassCell(UITableViewCell *cell);
+/// 分段玻璃卡片：一段共用一个框（首行到末行），组内细线分隔；在 tableView:willDisplayCell:forRowAtIndexPath: 里调用
+void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip);
 
 /// 独立壁纸视图（铺满父视图，尺寸/深浅色变化自动重绘）
 UIView *KWGlassBackdrop(CGRect frame);
