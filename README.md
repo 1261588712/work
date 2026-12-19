@@ -11,7 +11,7 @@ cd KWReply
 make package
 ```
 
-产物：`packages/com.yg.kwreply_2.1.2_iphoneos-arm64.deb`
+产物：`packages/com.yg.kwreply_2.1.3_iphoneos-arm64.deb`
 
 rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 `Makefile` 里的
 `THEOS_PACKAGE_SCHEME = rootless` 删掉。
@@ -21,7 +21,7 @@ rootless 越狱（Dopamine / palera1n）直接用。想回到有根环境，把 
 ```bash
 make install          # 需要 ssh 到设备
 # 或
-dpkg -i com.yg.kwreply_2.1.2_iphoneos-arm64.deb
+dpkg -i com.yg.kwreply_2.1.3_iphoneos-arm64.deb
 killall -9 WeChat
 ```
 
@@ -121,6 +121,14 @@ killall -9 WeChat
 - `adminMode` 非 0 的规则遇到私聊消息直接跳过，避免"仅群主"这种条件在私聊里被误判为通过。
 
 界面上对应"群管理员"这一节：`群内身份` + `补充管理员` + `管理员专属回复`。
+
+### 2.1.3：分段卡片改为「行内切片」拼接（彻底去掉几何重算/swizzle）
+
+- 2.1.2 的 layoutSubviews 钩子 + 统一重算在真机上卡片整个消失（子视图落到了表格背景视图后面），放弃该路线，运行时钩子与 `KWGlassGroupView/KWGlassSync` 全部删除。
+- 新做法：每一行 cell 用 `backgroundView = KWGlassSliceView` 画自己那一片卡片——首行圆上角、末行圆下角、中间行直角，同一段的多行无缝拼起来就是一张整卡；位置由 cell 自己的 `contentView.frame` 决定（`setFrame:` 里映射到 contentView 矩形），不再跟表格的 `rectForRow` 抢时机，也不受过渡布局宽度影响。
+- 轮廓线用 CAShapeLayer 只描外轮廓（首行含上边、末行含下边、中间行只有左右竖线），行间没有横线，天然满足「不要分割线」。
+- 选中高亮 `KWGlassSelView` 同样映射到 contentView 矩形，作为 `selectedBackgroundView` 在切片之上、内容之下显示。
+- 产物 dist/com.yg.kwreply_2.1.3_iphoneos-arm64.deb。
 
 ### 2.1.2：修卡片错位/变形（布局结束后统一重算分段卡片）
 

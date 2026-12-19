@@ -792,17 +792,6 @@ void KWInstallGlass(UIViewController *vc) {
     KWInstallSwipeBack(vc);
 }
 
-#pragma mark 分段玻璃卡片（一组一个框：首行到末行共用一张卡，无组内分割线）
-
-static const void *kKWGlassGroupsKey = &kKWGlassGroupsKey;
-static const void *kKWGlassOnKey = &kKWGlassOnKey;
-static const void *kKWGlassSyncingKey = &kKWGlassSyncingKey;
-
-static void KWGlassSync(UITableView *tv);
-static void KWInstallGlassLayoutHook(void);
-@class KWGlassGroupView;
-static NSMutableDictionary<NSNumber *, KWGlassGroupView *> *KWGlassGroupsOf(UITableView *tv);
-
 void KWGlassTable(UITableView *tv) {
     if (!tv) return;
     tv.backgroundColor = [UIColor clearColor];
@@ -812,43 +801,33 @@ void KWGlassTable(UITableView *tv) {
     if ([tv respondsToSelector:shp]) {
         ((void (*)(id, SEL, double))objc_msgSend)(tv, shp, 0.0);
     }
-    objc_setAssociatedObject(tv, kKWGlassOnKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    KWGlassGroupsOf(tv);
-    KWInstallGlassLayoutHook();
 }
 
-// 在表格自己的 layoutSubviews 之后统一重算所有分段的卡片位置：
-// 避免在 willDisplayCell 里取的 rect 来自过渡布局（宽度/头部高度未定稿）导致卡片错位、变形
-static void (*kKWGlassOrigLayout)(id, SEL) = NULL;
+#pragma mark 分段玻璃卡片（一组一个框：首/末行圆角切片无缝拼成一张卡）
 
-static void KWGlassLayoutSwiz(id self, SEL _cmd) {
-    if (kKWGlassOrigLayout) kKWGlassOrigLayout(self, _cmd);
-    UITableView *tv = (UITableView *)self;
-    if (!objc_getAssociatedObject(tv, kKWGlassOnKey)) return;
-    KWGlassSync(tv);
+// cell 内容区（卡片矩形，cell 坐标系）；若 contentView 被撑成整屏宽则退回 16pt 边距
+static CGRect KWGlassCardRectInCell(UITableViewCell *cell) {
+    CGRect cv = cell.contentView.frame;
+    UIView *sv = cell.superview;
+    UIView *host = sv ?: cell;
+    CGFloat hostW = host.bounds.size.width;
+    if (hostW < 1.0) return cv;
+    if (cv.size.width >= hostW - 2.0 || cv.size.width < 40.0) {
+        CGFloat ox = (sv ? cell.frame.origin.x : 0.0);
+        cv = CGRectMake(16.0 - ox, cv.origin.y, MAX(1.0, hostW - 32.0), cv.size.height);
+    }
+    return cv;
 }
 
-static void KWInstallGlassLayoutHook(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        Class cls = [UITableView class];
-        SEL sel = @selector(layoutSubviews);
-        Method m = class_getInstanceMethod(cls, sel);
-        if (!m) return;
-        IMP orig = method_getImplementation(m);
-        const char *types = method_getTypeEncoding(m);
-        if (!class_addMethod(cls, sel, (IMP)KWGlassLayoutSwiz, types)) {
-            orig = method_setImplementation(m, (IMP)KWGlassLayoutSwiz);
-        }
-        kKWGlassOrigLayout = (void (*)(id, SEL))orig;
-    });
-}
-
-@interface KWGlassGroupView : UIView
+/// 一行卡片切片：只填自己那一行 + 画外侧轮廓线（首行圆上、末行圆下），
+/// 相邻行无缝拼接 = 整段一张卡；不依赖表格几何重算，UIKit 摆好 contentView 就自然对齐
+@interface KWGlassSliceView : UIView
+@property (nonatomic, assign) BOOL topRounded;
+@property (nonatomic, assign) BOOL bottomRounded;
 @end
 
-@implementation KWGlassGroupView {
-    UIView *_card;
+@implementation KWGlassSliceView {
+    CAShapeLayer *_stroke;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -856,47 +835,95 @@ static void KWInstallGlassLayoutHook(void) {
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.userInteractionEnabled = NO;
-        self.clipsToBounds = NO;
+        self.layer.masksToBounds = YES;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
 
-        _card = [[UIView alloc] initWithFrame:self.bounds];
-        _card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _card.userInteractionEnabled = NO;
-        _card.layer.cornerRadius = 15.0;
-        _card.layer.cornerCurve = kCACornerCurveContinuous;
-        _card.layer.borderWidth = 0.8;
-        _card.layer.masksToBounds = NO;
-        _card.layer.shadowColor = [UIColor blackColor].CGColor;
-        _card.layer.shadowRadius = 8;
-        _card.layer.shadowOffset = CGSizeMake(0, 2);
-        [self addSubview:_card];
+        _stroke = [CAShapeLayer layer];
+        _stroke.fillColor = [UIColor clearColor].CGColor;
+        _stroke.lineWidth = 0.8;
+        _stroke.contentsScale = UIScreen.mainScreen.scale;
+        [self.layer addSublayer:_stroke];
 
-        [self kw_applyColors];
+        [self kw_refresh];
     }
     return self;
 }
 
-- (void)traitCollectionDidChange:(UITraitCollection *)prev {
-    [super traitCollectionDidChange:prev];
-    [self kw_applyColors];
-    [self setNeedsLayout];
+- (void)setTopRounded:(BOOL)v    { _topRounded = v;    [self kw_refresh]; }
+- (void)setBottomRounded:(BOOL)v { _bottomRounded = v; [self kw_refresh]; }
+
+- (void)setFrame:(CGRect)frame {
+    if ([self.superview isKindOfClass:[UITableViewCell class]]) {
+        frame = KWGlassCardRectInCell((UITableViewCell *)self.superview);
+    }
+    [super setFrame:frame];
 }
 
-- (void)kw_applyColors {
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self kw_refresh];
+}
+
+- (void)kw_refresh {
     UITraitCollection *tc = self.traitCollection;
-    BOOL dark = KWGlassDark(tc);
-    _card.layer.backgroundColor = KWGlassFill(tc, NO).CGColor;
-    _card.layer.borderColor = KWGlassStroke(tc).CGColor;
-    _card.layer.shadowOpacity = dark ? 0.28 : 0.06;
+    self.layer.backgroundColor = KWGlassFill(tc, NO).CGColor;
+    CACornerMask m = 0;
+    if (self.topRounded)    m |= (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    if (self.bottomRounded) m |= (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner);
+    self.layer.maskedCorners = m;
+    self.layer.cornerRadius = (m == 0) ? 0.0 : 15.0;
+    _stroke.strokeColor = KWGlassStroke(tc).CGColor;
+    [self setNeedsLayout];
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _card.frame = self.bounds;
-    _card.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_card.bounds cornerRadius:15.0].CGPath;
+    _stroke.frame = self.bounds;
+    _stroke.path = [self kw_outlinePath].CGPath;
+}
+
+// 只描外轮廓：首行含上圆角与上边，末行含下圆角与下边，中间行只有左右竖线（绝不在行间画横线）
+- (UIBezierPath *)kw_outlinePath {
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    CGRect r = CGRectInset(self.bounds, 0.4, 0.4);
+    if (r.size.width < 2.0 || r.size.height < 2.0) return p;
+    CGFloat rad = 15.0;
+    CGFloat minX = CGRectGetMinX(r), maxX = CGRectGetMaxX(r);
+    CGFloat minY = CGRectGetMinY(r), maxY = CGRectGetMaxY(r);
+    BOOL tr = self.topRounded, br = self.bottomRounded;
+
+    if (br) {
+        [p moveToPoint:CGPointMake(minX + rad, maxY)];
+        [p addArcWithCenter:CGPointMake(minX + rad, maxY - rad) radius:rad
+                 startAngle:M_PI_2 endAngle:M_PI clockwise:YES];
+    } else {
+        [p moveToPoint:CGPointMake(minX, maxY)];
+    }
+    if (tr) {
+        [p addLineToPoint:CGPointMake(minX, minY + rad)];
+        [p addArcWithCenter:CGPointMake(minX + rad, minY + rad) radius:rad
+                 startAngle:M_PI endAngle:1.5 * M_PI clockwise:YES];
+        [p addLineToPoint:CGPointMake(maxX - rad, minY)];
+        [p addArcWithCenter:CGPointMake(maxX - rad, minY + rad) radius:rad
+                 startAngle:1.5 * M_PI endAngle:2.0 * M_PI clockwise:YES];
+    } else {
+        [p addLineToPoint:CGPointMake(minX, minY)];
+        [p moveToPoint:CGPointMake(maxX, minY)];
+    }
+    if (br) {
+        [p addLineToPoint:CGPointMake(maxX, maxY - rad)];
+        [p addArcWithCenter:CGPointMake(maxX - rad, maxY - rad) radius:rad
+                 startAngle:0 endAngle:M_PI_2 clockwise:YES];
+        [p addLineToPoint:CGPointMake(minX + rad, maxY)];
+    } else {
+        [p addLineToPoint:CGPointMake(maxX, maxY)];
+    }
+    return p;
 }
 
 @end
 
+/// 选中/按压高亮：同样只覆盖 contentView 的卡片区域，圆角跟随行在组里的位置
 @interface KWGlassSelView : UIView
 @property (nonatomic, assign) BOOL topRounded;
 @property (nonatomic, assign) BOOL bottomRounded;
@@ -920,6 +947,13 @@ static void KWInstallGlassLayoutHook(void) {
 - (void)setTopRounded:(BOOL)v    { _topRounded = v;    [self kw_apply]; }
 - (void)setBottomRounded:(BOOL)v { _bottomRounded = v; [self kw_apply]; }
 
+- (void)setFrame:(CGRect)frame {
+    if ([self.superview isKindOfClass:[UITableViewCell class]]) {
+        frame = KWGlassCardRectInCell((UITableViewCell *)self.superview);
+    }
+    [super setFrame:frame];
+}
+
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
     [self kw_apply];
@@ -939,76 +973,10 @@ static void KWInstallGlassLayoutHook(void) {
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // selectedBackgroundView 默认可能被拉伸到 cell 外：固定成内容区大小
-    self.frame = self.superview.bounds;
     [self kw_apply];
 }
 
 @end
-
-static NSMutableDictionary<NSNumber *, KWGlassGroupView *> *KWGlassGroupsOf(UITableView *tv) {
-    NSMutableDictionary *d = objc_getAssociatedObject(tv, kKWGlassGroupsKey);
-    if (!d) {
-        d = [NSMutableDictionary dictionary];
-        objc_setAssociatedObject(tv, kKWGlassGroupsKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return d;
-}
-
-// 统一按表格当前布局重算每一段的卡片矩形。
-// 之前是在 willDisplayCell 里取 rect：那时表格可能还在过渡布局（宽度/头尾高度未定稿），
-// rect 与实际最终位置不一致，卡片就歪了/错位/宽度不对；且之后没有新 cell 显示就不会再算。
-static void KWGlassSync(UITableView *tv) {
-    if (!tv) return;
-    NSMutableDictionary<NSNumber *, KWGlassGroupView *> *groups = KWGlassGroupsOf(tv);
-    if (!groups) return;
-    if (objc_getAssociatedObject(tv, kKWGlassSyncingKey)) return;
-    objc_setAssociatedObject(tv, kKWGlassSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    NSInteger ns = (NSInteger)[tv numberOfSections];
-    CGFloat tvW = tv.bounds.size.width;
-    if (tvW < 1.0) tvW = tv.frame.size.width;
-    if (tvW < 1.0) { objc_setAssociatedObject(tv, kKWGlassSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
-
-    for (NSNumber *k in groups.allKeys) {
-        if (k.integerValue < 0 || k.integerValue >= ns) groups[k].hidden = YES;
-    }
-    for (NSInteger s = 0; s < ns; s++) {
-        NSInteger rows = [tv numberOfRowsInSection:s];
-        KWGlassGroupView *g = groups[@(s)];
-        if (rows <= 0) { g.hidden = YES; continue; }
-        if (!g) {
-            g = [[KWGlassGroupView alloc] initWithFrame:CGRectZero];
-            groups[@(s)] = g;
-        }
-        if (g.superview != tv) [tv insertSubview:g atIndex:0];
-
-        NSIndexPath *ip0 = [NSIndexPath indexPathForRow:0 inSection:s];
-        NSIndexPath *ip1 = [NSIndexPath indexPathForRow:rows - 1 inSection:s];
-        CGRect r0 = [tv rectForRowAtIndexPath:ip0];
-        CGRect r1 = [tv rectForRowAtIndexPath:ip1];
-        if (r0.size.height < 1.0 && r1.size.height < 1.0) { g.hidden = YES; continue; }
-
-        CGFloat x = r0.origin.x, w = r0.size.width;
-        UITableViewCell *c0 = [tv cellForRowAtIndexPath:ip0];
-        if (c0 && c0.contentView) {
-            CGRect cv = [c0.contentView convertRect:c0.contentView.bounds toView:tv];
-            if (cv.size.width >= 40.0 && cv.size.width < tvW - 2.0) { x = cv.origin.x; w = cv.size.width; }
-        }
-        if (w >= tvW - 2.0 || w < 40.0) {          // cell/contentView 铺满全宽：退回 16pt 边距
-            x = 16.0;
-            w = MAX(1.0, tvW - 32.0);
-        }
-        CGFloat top = r0.origin.y;
-        CGFloat bottom = CGRectGetMaxY(r1);
-        g.frame = CGRectMake(x, top, w, MAX(1.0, bottom - top));
-        [g setNeedsLayout];
-        g.hidden = NO;
-        [tv sendSubviewToBack:g];
-    }
-
-    objc_setAssociatedObject(tv, kKWGlassSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
 
 void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     if (!cell) return;
@@ -1018,15 +986,18 @@ void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
     cell.backgroundView = nil;
 
     if (!tv || !ip) { cell.selectedBackgroundView = nil; return; }
-    objc_setAssociatedObject(tv, kKWGlassOnKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    KWInstallGlassLayoutHook();
-    KWGlassGroupsOf(tv);
-
     NSInteger rows = [tv numberOfRowsInSection:ip.section];
     if (rows <= 0) { cell.selectedBackgroundView = nil; return; }
 
-    // 卡片位置等表格完成本轮布局后在 layoutSubviews 里统一重算；这里先同步一次当前最佳值
-    KWGlassSync(tv);
+    // 一段一张卡：每行画自己那一片，首行圆上角、末行圆下角，中间行直角，无缝拼成整段
+    KWGlassSliceView *slice = (KWGlassSliceView *)cell.backgroundView;
+    if (![slice isKindOfClass:[KWGlassSliceView class]]) {
+        slice = [[KWGlassSliceView alloc] initWithFrame:CGRectZero];
+        cell.backgroundView = slice;
+    }
+    slice.topRounded = (ip.row == 0);
+    slice.bottomRounded = (ip.row == rows - 1);
+    [slice setFrame:slice.frame];
 
     // 选中高亮：圆角跟着行在组里的位置（首行圆上、末行圆下）
     if (cell.selectionStyle != UITableViewCellSelectionStyleNone) {
@@ -1038,6 +1009,7 @@ void KWGlassCell(UITableViewCell *cell, UITableView *tv, NSIndexPath *ip) {
         sel.topRounded = (ip.row == 0);
         sel.bottomRounded = (ip.row == rows - 1);
         [sel kw_apply];
+        [sel setFrame:sel.frame];
     } else {
         cell.selectedBackgroundView = nil;
     }
