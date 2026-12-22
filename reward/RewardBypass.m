@@ -116,7 +116,7 @@ static void rb_showRewardVideoAd(id self, SEL _cmd) {
     ptrdiff_t offTotal   = RBIVarOffset(cls, "adTotalMill",   0x80);
     ptrdiff_t offSuccess = RBIVarOffset(cls, "rewardSuccess", 0x70);
 
-    uint8_t *p = (uint8_t *)self;
+    uint8_t *p = (uint8_t *)(__bridge void *)self;
     *(uint64_t *)(p + offStart) = 0;      // elapsed = nowMs() - 0 = 开机毫秒数
     *(uint64_t *)(p + offTotal) = 7000;   // 预置 7s，配合 elapsed 必过阈值
     *(uint8_t  *)(p + offSuccess) = 0;
