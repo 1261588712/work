@@ -208,3 +208,5 @@ static void rb_init(void) {
         RBLog(@"===== iBoxReward ready =====");
     }
 }
+
+// trigger: rebuild
