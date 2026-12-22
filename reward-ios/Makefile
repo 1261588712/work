@@ -7,6 +7,7 @@ include $(THEOS)/makefiles/common.mk
 LIBRARY_NAME = RewardBypass
 
 RewardBypass_FILES = RewardBypass.m
+RewardBypass_CFLAGS = -fobjc-arc
 RewardBypass_FRAMEWORKS = Foundation UIKit
 RewardBypass_LDFLAGS = -install_name @executable_path/Frameworks/RewardBypass.dylib
 
