@@ -1,0 +1,62 @@
+name: build-reward-ios
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "reward-ios/**"
+      - ".github/workflows/build-reward-u.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: ${{ github.workspace }}/theos
+
+      - name: Show toolchain
+        run: |
+          echo "THEOS=$THEOS"
+          ls "$THEOS/sdks" 2>/dev/null | head || true
+          ls "$THEOS/toolchain" 2>/dev/null | head || true
+
+      - name: Build dylib
+        working-directory: reward-ios
+        run: |
+          make clean || true
+          make FINALPACKAGE=1 DEBUG=0 2>&1 | tee build.log
+          find .theos -name "*.dylib" -ls
+
+      - name: Publish artifact to repo
+        if: success()
+        run: |
+          mkdir -p dist
+          D=$(find reward-ios/.theos -name "RewardBypass.dylib" | head -1)
+          test -n "$D"
+          cp "$D" dist/RewardBypass.dylib
+          shasum -a 256 dist/RewardBypass.dylib > dist/RewardBypass.sha256
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > dist/RewardBypass.BUILT_AT.txt
+          file dist/RewardBypass.dylib || true
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/RewardBypass.dylib dist/RewardBypass.sha256 dist/RewardBypass.BUILT_AT.txt
+          git commit -m "build: RewardBypass.dylib $(date -u +%Y%m%d-%H%M%S)" || echo "no change"
+          git push
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RewardBypass-dylib-u
+          path: |
+            dist/RewardBypass.dylib
+            reward-ios/build.log
+          retention-days: 7
