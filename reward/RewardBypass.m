@@ -23,7 +23,7 @@
 // 本库只替换 showRewardVideoAd：
 //   不加载/不展示任何广告，把 adStartMill=0、adTotalMill=7000（=7s 阈值），
 //   然后调用真实的 rewardedAdDidReward: 和 rewardedAdDidClose，
-//   让 app 自己走"奖励成功 + 关闭" 成功" 分支去写解锁状态。
+//   让 app 自己走「奖励成功 + 关闭」的成功分支去写解锁状态。
 //   关键：解锁状态由 app 自己的 sub_100c08a64 走 KeyStore 写入，
 //   而不是把 getKey1:now: 返回值强行改成功（那样本地代理侧状态不一致会拒绝播放）。
 
@@ -208,5 +208,3 @@ static void rb_init(void) {
         RBLog(@"===== iBoxReward ready =====");
     }
 }
-
-// trigger: rebuild
