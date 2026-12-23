@@ -141,16 +141,18 @@ static BOOL RBOwnsMethod(Class cls, SEL sel) {
     return found;
 }
 
-// Swift weak 变量读取
+// Swift weak 变量读取（返回 +0 的非持有引用）
 static id RBWeakLoad(void *slot) {
-    static id (*fn)(void *) = NULL;
+    static void *(*fn)(void *) = NULL;
     static int tried = 0;
     if (!tried) {
         tried = 1;
-        fn = (id (*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong");
+        fn = (void *(*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong");
     }
-    if (fn) return fn(slot);
-    return nil;
+    if (!fn) return nil;
+    void *raw = fn(slot);
+    if (!raw) return nil;
+    return (__bridge id)raw;
 }
 
 // ================================================================== 1. 视频激励视频 奖励绕过
