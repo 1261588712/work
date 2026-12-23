@@ -1,36 +1,52 @@
-// RewardBypass.m — iBox (com.super.tvbox) 2.5.1 激励视频"奖励回调"绕过
+// RewardBypass.m — iBox (com.super.tvbox) 2.5.1 激励视频/去广告特权 绕过 (v2)
 //
-// 目标类: _TtC6Player20PlayerViewController (Swift, Player 模块)
+// 已逆向确认的两条奖励判定链（arm64 基址 0x100000000）:
 //
-// 逆向确认的判定链（arm64 基址 0x100000000）:
-//   showRewardVideoAd            0x1005fe8ac → 0x1005fe4f4  创建聚合广告，rewardSuccess/rewardShow 清零
-//   rewardedAdDidLoad:           0x1005fefa8 → 0x1005ff1c4  adStartMill = nowMs(); 开始展示
-//   rewardedAdDidReward:         0x1005feff8 → 0x1005ff280  核心判定:
-//        elapsed   = nowMs() - adStartMill(iv@0x78)
-//        adTotal  += elapsed                            (iv@0x80)
-//        seconds   = adTotal / 1000
-//        if seconds < 7  -> 再调一次 showRewardVideoAd（继续看下一段）
-//        else            -> rewardSuccess(iv@0x70) = 1
-//   阈值 7 来自配置单例对象 *(*(0x1040343a8)+0xd8)+0x118 == 7
-//   rewardedAdDidClose           0x1005ff0c0 → 0x1005ff020
-//        rewardSuccess == 0 -> 再调 showRewardVideoAd
-//        rewardSuccess == 1 -> adTotalMill = 0, rewardSuccess = 0,
-//                              sub_100c08a64()  (KeyStore: setInt64:forKey: + setKey12:time: 写入解锁)
-//                              playerControl.play() 0x100341060
-//                                → if (sub_100C09290() > 0) 正常解析播放（JDPlayer）
-//                                  else 回到广告分支
+// (1) 视频播放激励视频  _TtC6Player20PlayerViewController
+//   showRewardVideoAd            0x1005fe8ac -> 0x1005fe4f4
+//   rewardedAdDidLoad:           0x1005fefa8 -> 0x1005ff1c4   adStartMill(iv@0x78) = nowMs()
+//   rewardedAdDidReward:         0x1005feff8 -> 0x1005ff280
+//        elapsed = nowMs() - adStartMill
+//        adTotalMill(iv@0x80) += elapsed
+//        sec = adTotalMill / 1000
+//        if sec < 7  -> 再调 showRewardVideoAd 继续看
+//        else        -> rewardSuccess(iv@0x70) = 1
+//   阈值 7 = *(*(0x1040343a8)+0xd8)+0x118
+//   rewardedAdDidClose           0x1005ff0c0 -> 0x1005ff020
+//        rewardSuccess==1 -> 清 adTotal/rewardSuccess,
+//                            sub_100c08a64() 写 KeyStore 解锁, playerControl.play()
 //
-// 本库只替换 showRewardVideoAd：
-//   不加载/不展示任何广告，把 adStartMill=0、adTotalMill=7000（=7s 阈值），
-//   然后调用真实的 rewardedAdDidReward: 和 rewardedAdDidClose，
-//   让 app 自己走「奖励成功 + 关闭」的成功分支去写解锁状态。
-//   关键：解锁状态由 app 自己的 sub_100c08a64 走 KeyStore 写入，
-//   而不是把 getKey1:now: 返回值强行改成功（那样本地代理侧状态不一致会拒绝播放）。
+// (2) 去广告特权页「观看视频」  _TtC6Player23AdRemovalViewController
+//   按钮: -[AdPrivilegeCardView watchButtonTapped] (weak delegate @ ivar 0x08)
+//   发起: 0x100237f2c  (加载聚合广告 SDK)
+//   回调:
+//     rewardedAdDidLoad:        0x100238958 -> 0x10023e030
+//                                 isLoadAds(iv@0x92)=0; adStartMill(iv@0x98)=nowMs()
+//     rewardedAdDidReward:      0x1002389a8 -> 0x10023e0cc
+//                                 elapsed = nowMs() - adStartMill; adTotalMill(iv@0xa0)+=elapsed
+//                                 sec = adTotalMill/1000; sec>=7 -> rewardSuccess(iv@0x90)=1
+//     rewardedAdDidClose:       0x1002392a4 -> 0x1002389d0
+//                                 rewardSuccess==1 ->
+//                                   adTotalMill=0, rewardSuccess=0,
+//                                   watchNumber(iv@0x60) += 1
+//                                   watchNumber>=4 -> 弹「已经观看了X次广告,感谢您的支持」
+//                                   上报: JSON {"action":"update","start":adStartMill,
+//                                               "end":nowMs(),"unlock":watchNumber}
+//                                         -> URL /proxy?do=macAd&data=...
+//   注意: 服务端用 start/end 的差值核对观看时长，所以伪造时 adStartMill 必须是 now-7.2s
+//         而不是 0，否则上报的 start 异常。
+//
+// 本库所有操作都只替换「发起广告」的入口，然后调用 App 自己的真实回调方法:
+//   不加载/不展示任何广告 -> 不受广告 SDK「每天只有一次 / 广告展示频次达到每天上限」限制
+//   奖励判定、解锁写入、上报全部由 App 自己的代码执行
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <mach-o/dyld.h>
+#import <mach/mach_time.h>
+#import <dlfcn.h>
 #import <stdarg.h>
 
 // ------------------------------------------------------------------ 日志
@@ -52,8 +68,7 @@ static void RBLog(NSString *fmt, ...) {
     NSLog(@"[iBoxReward] %@", msg);
 
     @try {
-        NSString *line = [NSString stringWithFormat:@"%@ %@\n",
-                          [NSDate date], msg];
+        NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
         NSFileManager *fm = [NSFileManager defaultManager];
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
         if (![fm fileExistsAtPath:RBLogPath()]) {
@@ -70,19 +85,47 @@ static void RBLog(NSString *fmt, ...) {
     }
 }
 
-// ------------------------------------------------------------------ 工具
-static Class RBPlayerVCClass(void) {
-    static Class c = Nil;
-    if (!c) {
-        c = NSClassFromString(@"_TtC6Player20PlayerViewController");
-        if (!c) c = NSClassFromString(@"Player.PlayerViewController");
+// ------------------------------------------------------------------ 运行时工具
+// 主可执行映像 0x100000000 对应的运行时地址
+static uintptr_t RBMainBase(void) {
+    static uintptr_t base = 0;
+    if (!base) {
+        const struct mach_header *hdr = _dyld_get_image_header(0);
+        base = (uintptr_t)hdr;
     }
+    return base;
+}
+
+// App 自己的毫秒时钟 0x100c05914 (getLaunchTime + 单调时钟 - 基准)
+static uint64_t RBAppNowMs(void) {
+    static uint64_t (*fn)(void) = NULL;
+    static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        uintptr_t addr = RBMainBase() + (0x100c05914ULL - 0x100000000ULL);
+        if (addr && *(uint32_t *)addr == 0x6dbc23e9u) {
+            fn = (uint64_t (*)(void))addr;
+        }
+    }
+    if (fn) return fn();
+
+    static mach_timebase_info_data_t tb;
+    if (tb.denom == 0) mach_timebase_info(&tb);
+    uint64_t t = mach_absolute_time();
+    return (t * tb.numer) / tb.denom / 1000000ULL;
+}
+
+static Class RBClass(const char *mangled, const char *swiftName) {
+    Class c = NSClassFromString([NSString stringWithUTF8String:mangled]);
+    if (!c) c = NSClassFromString([NSString stringWithUTF8String:swiftName]);
     return c;
 }
 
 static ptrdiff_t RBIVarOffset(Class cls, const char *name, ptrdiff_t fallback) {
-    Ivar iv = class_getInstanceVariable(cls, name);
-    if (iv) return ivar_getOffset(iv);
+    if (cls) {
+        Ivar iv = class_getInstanceVariable(cls, name);
+        if (iv) return ivar_getOffset(iv);
+    }
     return fallback;
 }
 
@@ -98,15 +141,25 @@ static BOOL RBOwnsMethod(Class cls, SEL sel) {
     return found;
 }
 
-// ================================================================== 1. 激励视频奖励绕过
+// Swift weak 变量读取
+static id RBWeakLoad(void *slot) {
+    static id (*fn)(void *) = NULL;
+    static int tried = 0;
+    if (!tried) {
+        tried = 1;
+        fn = (id (*)(void *))dlsym(RTLD_DEFAULT, "swift_unknownObjectWeakLoadStrong");
+    }
+    if (fn) return fn(slot);
+    return nil;
+}
+
+// ================================================================== 1. 视频激励视频 奖励绕过
 static IMP g_orig_showReward = NULL;
 
 static void rb_showRewardVideoAd(id self, SEL _cmd) {
-    // 防重入：如果玩家流程又绕回来再调一次 showRewardVideoAd，直接忽略，
-    // 避免 didReward→showRewardVideoAd→... 死循环。
     static __thread int depth = 0;
     if (depth > 0) {
-        RBLog(@"showRewardVideoAd: 重入（未解锁循环）→ 忽略本次");
+        RBLog(@"[Player] showRewardVideoAd 重入 → 忽略");
         return;
     }
     depth++;
@@ -115,38 +168,158 @@ static void rb_showRewardVideoAd(id self, SEL _cmd) {
     ptrdiff_t offStart   = RBIVarOffset(cls, "adStartMill",   0x78);
     ptrdiff_t offTotal   = RBIVarOffset(cls, "adTotalMill",   0x80);
     ptrdiff_t offSuccess = RBIVarOffset(cls, "rewardSuccess", 0x70);
-
     uint8_t *p = (uint8_t *)(__bridge void *)self;
-    *(uint64_t *)(p + offStart) = 0;      // elapsed = nowMs() - 0 = 开机毫秒数
-    *(uint64_t *)(p + offTotal) = 7000;   // 预置 7s，配合 elapsed 必过阈值
+
+    uint64_t now = RBAppNowMs();
+    uint64_t fakeStart = now - 7200ULL;
+    *(uint64_t *)(p + offStart) = fakeStart;
+    *(uint64_t *)(p + offTotal) = 0;
     *(uint8_t  *)(p + offSuccess) = 0;
+
+    RBLog(@"[Player] showRewardVideoAd 模拟: adStart=%llu adTotal=0 now=%llu (elapsed≈7200ms)",
+          (unsigned long long)fakeStart, (unsigned long long)now);
 
     SEL selReward = sel_registerName("rewardedAdDidReward:");
     SEL selClose  = sel_registerName("rewardedAdDidClose");
 
     if ([self respondsToSelector:selReward]) {
-        RBLog(@"showRewardVideoAd → 模拟 rewardedAdDidReward: (adStart=0 adTotal=7000)");
         ((void (*)(id, SEL, id))objc_msgSend)(self, selReward, nil);
     } else {
-        RBLog(@"showRewardVideoAd → 找不到 rewardedAdDidReward:，直接置 rewardSuccess=1");
+        RBLog(@"[Player] miss -[PlayerViewController rewardedAdDidReward:]");
     }
+    RBLog(@"[Player] 判定: rewardSuccess=%u (sec=%llu, threshold=7)",
+          *(uint8_t *)(p + offSuccess),
+          (unsigned long long)((*(uint64_t *)(p + offTotal)) / 1000ULL));
 
     if (*(uint8_t *)(p + offSuccess) == 0) {
-        RBLog(@"rewardSuccess 仍为 0（阈值未达成或方法缺失），强制置位");
         *(uint8_t *)(p + offSuccess) = 1;
-    } else {
-        RBLog(@"rewardSuccess = 1（阈值判定通过）");
+        RBLog(@"[Player] 阈值未达成(配置阈值可能>7s)，强制 rewardSuccess=1");
     }
 
     if ([self respondsToSelector:selClose]) {
-        RBLog(@"showRewardVideoAd → 触发 rewardedAdDidClose（真实关闭成功分支）");
         ((void (*)(id, SEL))objc_msgSend)(self, selClose);
+        RBLog(@"[Player] rewardedAdDidClose 完成");
+    } else {
+        RBLog(@"[Player] miss -[PlayerViewController rewardedAdDidClose]");
     }
 
     depth--;
 }
 
-// ================================================================== 2. 开屏（沿用旧版已生效做法）
+// ================================================================== 2. 去广告特权页 观看视频 奖励绕过
+static IMP g_orig_watchTapped = NULL;
+
+static id RBFindAdRemovalVC(void) {
+    Class want = RBClass("_TtC6Player23AdRemovalViewController", "Player.AdRemovalViewController");
+    if (!want) return nil;
+    UIApplication *app = [UIApplication sharedApplication];
+    UIWindow *key = nil;
+    for (UIWindow *w in app.windows) {
+        if (w.isKeyWindow) { key = w; break; }
+    }
+    if (!key) key = [app.windows firstObject];
+    UIViewController *vc = key.rootViewController;
+    int guard = 0;
+    while (vc && guard++ < 32) {
+        if ([vc isKindOfClass:want]) return vc;
+        UIViewController *next = vc.presentedViewController;
+        if (!next && [vc isKindOfClass:[UINavigationController class]]) {
+            next = [(UINavigationController *)vc topViewController];
+        }
+        if (!next && [vc isKindOfClass:[UITabBarController class]]) {
+            next = [(UITabBarController *)vc selectedViewController];
+        }
+        vc = next;
+    }
+    return nil;
+}
+
+static void rb_simulateAdRemovalReward(id vc, const char *why) {
+    Class cls = object_getClass(vc);
+    ptrdiff_t offWatch = RBIVarOffset(cls, "watchNumber",   0x60);
+    ptrdiff_t offSucc  = RBIVarOffset(cls, "rewardSuccess", 0x90);
+    ptrdiff_t offShow  = RBIVarOffset(cls, "rewardShow",    0x91);
+    ptrdiff_t offLoad  = RBIVarOffset(cls, "isLoadAds",     0x92);
+    ptrdiff_t offStart = RBIVarOffset(cls, "adStartMill",   0x98);
+    ptrdiff_t offTotal = RBIVarOffset(cls, "adTotalMill",   0xa0);
+    uint8_t *p = (uint8_t *)(__bridge void *)vc;
+
+    uint64_t now = RBAppNowMs();
+    uint64_t fakeStart = now - 7300ULL;   // 7.3s：本地 sec>=7 通过；上报 start/end 也合法
+
+    uint64_t before = *(uint64_t *)(p + offWatch);
+    *(uint64_t *)(p + offStart) = fakeStart;
+    *(uint64_t *)(p + offTotal) = 0;
+    *(uint8_t  *)(p + offSucc)  = 0;
+    *(uint8_t  *)(p + offShow)  = 0;
+    *(uint8_t  *)(p + offLoad)  = 0;
+
+    RBLog(@"[AdRemoval] %s -> 模拟: class=%s watchNumber=%llu adStart=%llu now=%llu",
+          why, object_getClassName(vc),
+          (unsigned long long)before,
+          (unsigned long long)fakeStart,
+          (unsigned long long)now);
+
+    SEL selReward = sel_registerName("rewardedAdDidReward:");
+    SEL selClose  = sel_registerName("rewardedAdDidClose");
+
+    if ([vc respondsToSelector:selReward]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(vc, selReward, nil);
+        RBLog(@"[AdRemoval] rewardedAdDidReward 判定: rewardSuccess=%u (sec=%llu, threshold=7)",
+              *(uint8_t *)(p + offSucc),
+              (unsigned long long)((*(uint64_t *)(p + offTotal)) / 1000ULL));
+    } else {
+        RBLog(@"[AdRemoval] miss -[AdRemovalViewController rewardedAdDidReward:]");
+    }
+
+    if (*(uint8_t *)(p + offSucc) == 0) {
+        *(uint8_t *)(p + offSucc) = 1;
+        RBLog(@"[AdRemoval] 阈值未达成(配置阈值可能>7s)，强制 rewardSuccess=1");
+    }
+
+    if ([vc respondsToSelector:selClose]) {
+        ((void (*)(id, SEL))objc_msgSend)(vc, selClose);
+        RBLog(@"[AdRemoval] rewardedAdDidClose 完成: watchNumber %llu -> %llu",
+              (unsigned long long)before,
+              (unsigned long long)(*(uint64_t *)(p + offWatch)));
+    } else {
+        RBLog(@"[AdRemoval] miss -[AdRemovalViewController rewardedAdDidClose]");
+    }
+}
+
+static void rb_watchButtonTapped(id self, SEL _cmd) {
+    static __thread int depth = 0;
+    if (depth > 0) {
+        RBLog(@"[AdRemoval] watchButtonTapped 重入 → 忽略");
+        return;
+    }
+    depth++;
+
+    @autoreleasepool {
+        Class cardCls = object_getClass(self);
+        ptrdiff_t offDel = RBIVarOffset(cardCls, "delegate", 0x08);
+        id vc = RBWeakLoad((uint8_t *)(__bridge void *)self + offDel);
+        RBLog(@"[AdRemoval] watchButtonTapped: self=%s delegate=%s",
+              object_getClassName(self), vc ? object_getClassName(vc) : "(nil)");
+
+        if (!vc) vc = RBFindAdRemovalVC();
+
+        if (vc && [vc respondsToSelector:sel_registerName("rewardedAdDidReward:")]) {
+            rb_simulateAdRemovalReward(vc, "card-tap");
+        } else if (vc && [vc respondsToSelector:sel_registerName("rewardedAdDidClose")]) {
+            rb_simulateAdRemovalReward(vc, "card-tap");
+        } else {
+            RBLog(@"[AdRemoval] 找不到 AdRemovalViewController，回退原始实现");
+            if (g_orig_watchTapped) {
+                ((void (*)(id, SEL))g_orig_watchTapped)(self, _cmd);
+            }
+        }
+    }
+
+    depth--;
+}
+
+// ================================================================== 3. 开屏关闭
 static IMP g_orig_splashAppear = NULL;
 
 static void rb_splashViewDidAppear(id self, SEL _cmd, BOOL animated) {
@@ -161,7 +334,6 @@ static void rb_splashViewDidAppear(id self, SEL _cmd, BOOL animated) {
         SEL closeSel = sel_registerName("splashAdDidClose");
         if ([s respondsToSelector:closeSel]) {
             ((void (*)(id, SEL))objc_msgSend)(s, closeSel);
-            RBLog(@"splashAdDidClose → 开屏关闭");
         }
     });
 }
@@ -170,9 +342,11 @@ static void rb_splashViewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void rb_init(void) {
     @autoreleasepool {
-        RBLog(@"===== iBoxReward loaded =====");
+        RBLog(@"===== iBoxReward v2 loaded (mainBase=%p nowMs=%llu) =====",
+              (void *)RBMainBase(), (unsigned long long)RBAppNowMs());
 
-        Class vc = RBPlayerVCClass();
+        // 1) 视频播放激励视频
+        Class vc = RBClass("_TtC6Player20PlayerViewController", "Player.PlayerViewController");
         if (vc) {
             SEL sel = sel_registerName("showRewardVideoAd");
             Method m = class_getInstanceMethod(vc, sel);
@@ -184,11 +358,40 @@ static void rb_init(void) {
                 RBLog(@"miss -[%@ showRewardVideoAd]", NSStringFromClass(vc));
             }
         } else {
-            RBLog(@"class PlayerViewController 未找到，激励视频 hook 未安装");
+            RBLog(@"class PlayerViewController 未找到");
         }
 
-        Class splash = NSClassFromString(@"Player.SplashViewController");
-        if (!splash) splash = NSClassFromString(@"_TtC6Player20SplashViewController");
+        // 2) 去广告特权页 观看视频
+        Class card = RBClass("_TtC6Player19AdPrivilegeCardView", "Player.AdPrivilegeCardView");
+        if (card) {
+            SEL sel = sel_registerName("watchButtonTapped");
+            Method m = class_getInstanceMethod(card, sel);
+            if (m) {
+                g_orig_watchTapped = method_getImplementation(m);
+                method_setImplementation(m, (IMP)rb_watchButtonTapped);
+                RBLog(@"hook -[%@ watchButtonTapped] imp=%p", NSStringFromClass(card), (void *)g_orig_watchTapped);
+            } else {
+                RBLog(@"miss -[%@ watchButtonTapped]", NSStringFromClass(card));
+            }
+        } else {
+            RBLog(@"class AdPrivilegeCardView 未找到");
+        }
+
+        Class removal = RBClass("_TtC6Player23AdRemovalViewController", "Player.AdRemovalViewController");
+        if (removal) {
+            RBLog(@"AdRemovalVC ivars: watch=%td rewardSuccess=%td rewardShow=%td isLoadAds=%td adStart=%td adTotal=%td",
+                  RBIVarOffset(removal, "watchNumber", 0x60),
+                  RBIVarOffset(removal, "rewardSuccess", 0x90),
+                  RBIVarOffset(removal, "rewardShow", 0x91),
+                  RBIVarOffset(removal, "isLoadAds", 0x92),
+                  RBIVarOffset(removal, "adStartMill", 0x98),
+                  RBIVarOffset(removal, "adTotalMill", 0xa0));
+        } else {
+            RBLog(@"class AdRemovalViewController 未找到");
+        }
+
+        // 3) 开屏
+        Class splash = RBClass("_TtC6Player20SplashViewController", "Player.SplashViewController");
         if (splash) {
             SEL sel = sel_registerName("viewDidAppear:");
             if (RBOwnsMethod(splash, sel)) {
@@ -205,6 +408,6 @@ static void rb_init(void) {
             RBLog(@"SplashViewController 未找到，跳过开屏 hook");
         }
 
-        RBLog(@"===== iBoxReward ready =====");
+        RBLog(@"===== iBoxReward v2 ready =====");
     }
 }
