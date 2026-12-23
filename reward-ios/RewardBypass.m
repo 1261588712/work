@@ -1,4 +1,11 @@
-// RewardBypass.m — iBox (com.super.tvbox) 2.5.1 激励视频/去广告特权 绕过 (v2)
+// RewardBypass.m — iBox (com.super.tvbox) 2.5.1 激励视频/去广告特权 绕过 (v3)
+//
+// v3 变更（焊死去广告特权页）:
+//   - 给 AdRemovalViewController 动态加 viewDidAppear:，页面一出现就自动把
+//     watchNumber 补到 3（= 三张卡全部「已解锁」），不需要点任何按钮
+//   - 手动点击按钮时若 watchNumber 已 >= 3 则忽略，避免触发 >=4 的「感谢您的支持」上限
+//   - 自动补次数走的是 App 自己的 rewardedAdDidReward:/rewardedAdDidClose 回调，
+//     卡片刷新、macAd 上报都由 App 自己的代码执行
 //
 // 已逆向确认的两条奖励判定链（arm64 基址 0x100000000）:
 //
@@ -306,6 +313,16 @@ static void rb_watchButtonTapped(id self, SEL _cmd) {
 
         if (!vc) vc = RBFindAdRemovalVC();
 
+        if (vc) {
+            ptrdiff_t offWatch = RBIVarOffset(object_getClass(vc), "watchNumber", 0x60);
+            uint64_t wn = *(uint64_t *)((uint8_t *)(__bridge void *)vc + offWatch);
+            if (wn >= 3) {
+                RBLog(@"[AdRemoval] watchNumber=%llu 已满3(焊死)，忽略点击", (unsigned long long)wn);
+                depth--;
+                return;
+            }
+        }
+
         if (vc && [vc respondsToSelector:sel_registerName("rewardedAdDidReward:")]) {
             rb_simulateAdRemovalReward(vc, "card-tap");
         } else if (vc && [vc respondsToSelector:sel_registerName("rewardedAdDidClose")]) {
@@ -319,6 +336,50 @@ static void rb_watchButtonTapped(id self, SEL _cmd) {
     }
 
     depth--;
+}
+
+// ------------------------------------------------------------------ v3: 页面一出现自动补满 3 次
+static IMP g_orig_adRemovalVDA = NULL;
+
+static void rb_ensureThreeUnlocked(id vc) {
+    if (!vc) return;
+    Class cls = object_getClass(vc);
+    ptrdiff_t offWatch = RBIVarOffset(cls, "watchNumber", 0x60);
+    uint8_t *p = (uint8_t *)(__bridge void *)vc;
+    uint64_t wn = *(uint64_t *)(p + offWatch);
+    if (wn >= 3) {
+        RBLog(@"[AdRemoval] auto: watchNumber=%llu 已是3，保持焊死", (unsigned long long)wn);
+        return;
+    }
+    RBLog(@"[AdRemoval] auto: watchNumber=%llu → 自动补到3(无需点击)", (unsigned long long)wn);
+    for (uint64_t i = wn; i < 3; i++) {
+        rb_simulateAdRemovalReward(vc, "auto");
+    }
+    uint64_t after = *(uint64_t *)(p + offWatch);
+    RBLog(@"[AdRemoval] auto 完成: watchNumber=%llu", (unsigned long long)after);
+}
+
+static void rb_adRemovalViewDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (g_orig_adRemovalVDA) {
+        ((void (*)(id, SEL, BOOL))g_orig_adRemovalVDA)(self, _cmd, animated);
+    } else {
+        Class sup = class_getSuperclass(object_getClass(self));
+        IMP supImp = sup ? class_getMethodImplementation(sup, _cmd) : NULL;
+        if (supImp) ((void (*)(id, SEL, BOOL))supImp)(self, _cmd, animated);
+    }
+
+    __weak id ws = self;
+    // 两次兜底：页面出现后 0.15s 补一次；若 App 自己的加载逻辑晚到把计数冲掉，0.75s 再补一次
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        id vc = ws;
+        if (vc) rb_ensureThreeUnlocked(vc);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        id vc = ws;
+        if (vc) rb_ensureThreeUnlocked(vc);
+    });
 }
 
 // ================================================================== 3. 开屏关闭
@@ -344,7 +405,7 @@ static void rb_splashViewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void rb_init(void) {
     @autoreleasepool {
-        RBLog(@"===== iBoxReward v2 loaded (mainBase=%p nowMs=%llu) =====",
+        RBLog(@"===== iBoxReward v3 loaded (mainBase=%p nowMs=%llu) =====",
               (void *)RBMainBase(), (unsigned long long)RBAppNowMs());
 
         // 1) 视频播放激励视频
@@ -388,6 +449,20 @@ static void rb_init(void) {
                   RBIVarOffset(removal, "isLoadAds", 0x92),
                   RBIVarOffset(removal, "adStartMill", 0x98),
                   RBIVarOffset(removal, "adTotalMill", 0xa0));
+
+            // v3: 给页面加 viewDidAppear:，一出现就自动补满3次
+            SEL vda = sel_registerName("viewDidAppear:");
+            Method supM = class_getInstanceMethod(removal, vda);
+            const char *vdaTypes = supM ? method_getTypeEncoding(supM) : "v@:B";
+            if (class_addMethod(removal, vda, (IMP)rb_adRemovalViewDidAppear, vdaTypes)) {
+                RBLog(@"hook(add) -[%@ viewDidAppear:] (auto 3x)", NSStringFromClass(removal));
+            } else {
+                Method own = class_getInstanceMethod(removal, vda);
+                g_orig_adRemovalVDA = method_getImplementation(own);
+                method_setImplementation(own, (IMP)rb_adRemovalViewDidAppear);
+                RBLog(@"hook(set) -[%@ viewDidAppear:] (auto 3x) imp=%p",
+                      NSStringFromClass(removal), (void *)g_orig_adRemovalVDA);
+            }
         } else {
             RBLog(@"class AdRemovalViewController 未找到");
         }
@@ -410,6 +485,6 @@ static void rb_init(void) {
             RBLog(@"SplashViewController 未找到，跳过开屏 hook");
         }
 
-        RBLog(@"===== iBoxReward v2 ready =====");
+        RBLog(@"===== iBoxReward v3 ready =====");
     }
 }
