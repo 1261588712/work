@@ -1,5 +1,8 @@
 // RewardBypass.m — iBox (com.super.tvbox) 2.5.1 激励视频/去广告特权 绕过 (v3)
 //
+// v4 变更: App 启动后后台自建一个 AdRemovalViewController 实例，直接把 3 次奖励回调跑完，
+//           让服务端/本地状态在「打开 App」时就刷新为已解锁，不需要进页面、更不需要点击
+//
 // v3 变更（焊死去广告特权页）:
 //   - 给 AdRemovalViewController 动态加 viewDidAppear:，页面一出现就自动把
 //     watchNumber 补到 3（= 三张卡全部「已解锁」），不需要点任何按钮
@@ -382,6 +385,44 @@ static void rb_adRemovalViewDidAppear(id self, SEL _cmd, BOOL animated) {
     });
 }
 
+// ------------------------------------------------------------------ v4: 启动时后台自动解锁
+static void rb_autoUnlockAtLaunch(void) {
+    static int started = 0;
+    if (started) return;
+    started = 1;
+
+    Class removal = RBClass("_TtC6Player23AdRemovalViewController", "Player.AdRemovalViewController");
+    if (!removal) {
+        RBLog(@"[AdRemoval] launch-auto: 类未找到");
+        return;
+    }
+
+    @try {
+        UIViewController *vc = [[removal alloc] init];
+        if (!vc) {
+            RBLog(@"[AdRemoval] launch-auto: 实例创建失败");
+            return;
+        }
+        RBLog(@"[AdRemoval] launch-auto: 已创建后台实例 %s，开始加载视图", object_getClassName(vc));
+        // 触发 viewDidLoad：让页面自己建好 privilegeCards / 上报回调
+        UIView *v = vc.view;
+        RBLog(@"[AdRemoval] launch-auto: 视图已加载 view=%p", (__bridge void *)v);
+
+        __weak UIViewController *wvc = vc;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIViewController *strongVC = wvc;
+            if (!strongVC) return;
+            rb_ensureThreeUnlocked(strongVC);
+            ptrdiff_t offWatch = RBIVarOffset(object_getClass(strongVC), "watchNumber", 0x60);
+            uint64_t wn = *(uint64_t *)((uint8_t *)(__bridge void *)strongVC + offWatch);
+            RBLog(@"[AdRemoval] launch-auto 完成: watchNumber=%llu", (unsigned long long)wn);
+        });
+    } @catch (NSException *e) {
+        RBLog(@"[AdRemoval] launch-auto 异常: %@", e);
+    }
+}
+
 // ================================================================== 3. 开屏关闭
 static IMP g_orig_splashAppear = NULL;
 
@@ -405,7 +446,7 @@ static void rb_splashViewDidAppear(id self, SEL _cmd, BOOL animated) {
 __attribute__((constructor))
 static void rb_init(void) {
     @autoreleasepool {
-        RBLog(@"===== iBoxReward v3 loaded (mainBase=%p nowMs=%llu) =====",
+        RBLog(@"===== iBoxReward v4 loaded (mainBase=%p nowMs=%llu) =====",
               (void *)RBMainBase(), (unsigned long long)RBAppNowMs());
 
         // 1) 视频播放激励视频
@@ -485,6 +526,12 @@ static void rb_init(void) {
             RBLog(@"SplashViewController 未找到，跳过开屏 hook");
         }
 
-        RBLog(@"===== iBoxReward v3 ready =====");
+        RBLog(@"===== iBoxReward v4 ready =====");
+
+        // 4) 启动 1.2s 后后台自动跑完 3 次解锁，不依赖用户进页面/点击
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            rb_autoUnlockAtLaunch();
+        });
     }
 }
